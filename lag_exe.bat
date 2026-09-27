@@ -84,7 +84,7 @@ rd /S /Q %OUT%\All_File
 robocopy %OUT%\waterfall_monitor %OUT%\All_File   /E /S
 robocopy %OUT%\radioterminal %OUT%\All_File   /E /S
 fc /b %SRC%config.py %OUT%\All_File\config.py >nul || (echo [ERROR] config.py in All_File is NOT equal to %SRC%config.py - build stopped & pause & exit /b 1)
-REM User manual, technical description and changelog go next to the exe (zip + installer); docs\ is not in the public repo, so skip when absent
+REM User manual, technical description and changelog go next to the exe (zip + installer); they are in docs\ in the repo, skipped if docs\ is missing
 if exist %SRC%docs\RadioTerminal_User_Manual.pdf robocopy %SRC%docs %OUT%\All_File RadioTerminal_User_Manual.pdf RadioTerminal_Technical_Description.pdf Read_me_Changelog.txt
 
 
