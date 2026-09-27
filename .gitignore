@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# PyInstaller build output
+build/
+dist/
+
+# Backup folder made by lag_exe.bat
+old/
+
+# Runtime state and logs
+*.log
+.waterfall_freq.txt
+.waterfall_offset.txt
+rx_capture_*.wav
+
+# Per-machine settings (sound-card indices, COM ports)
+.radioterminal_settings.json
+.radioterminal_settings.json.backup-*
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Editors and OS
+.vscode/
+.idea/
+*.swp
+*~
+*.bak
+*.orig
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# AI assistant settings
+.claude/
+CLAUDE.md
