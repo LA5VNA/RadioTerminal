@@ -124,11 +124,17 @@ class _BCH157:
     # represented as bit-mask 1_1101_0001b = 0x1D1.
     g = 0x1D1
 
+    _tables = None  # (enc, exact, hard), built once per process: the build takes ~2 s
+
     def __init__(self):
-        self._enc_table = [0] * (1 << self.k)
-        self._dec_exact: dict[int, int] = {}
-        self._dec_hard = [0] * (1 << self.n)
-        self._build_tables()
+        if _BCH157._tables is None:
+            self._enc_table = [0] * (1 << self.k)
+            self._dec_exact: dict[int, int] = {}
+            self._dec_hard = [0] * (1 << self.n)
+            self._build_tables()
+            _BCH157._tables = (self._enc_table, self._dec_exact, self._dec_hard)
+        # Read-only after the build, so every instance can share them.
+        self._enc_table, self._dec_exact, self._dec_hard = _BCH157._tables
 
     @staticmethod
     def _poly_mod(dividend: int, divisor: int) -> int:

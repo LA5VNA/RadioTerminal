@@ -151,22 +151,11 @@ RSID_PRIMARY: Dict[int, str] = {
     147: "MFSK32",
     148: "MFSK11",
     152: "MFSK22",
-    203: "OLIVIA_4_125",
-    75:  "OLIVIA_4_250",
-    74:  "OLIVIA_4_500",
-    229: "OLIVIA_4_1000",
-    238: "OLIVIA_4_2000",
-    163: "OLIVIA_8_125",
+    # Olivia: only the speeds the program has settings for (config.OLIVIA_SPEED_PRESETS).
+    # The other fldigi speed codes were removed in step 15 (04.10.2026): a code the
+    # program cannot receive correctly is not listed.
     69:  "OLIVIA_8_250",
-    72:  "OLIVIA_8_500",
-    116: "OLIVIA_8_1000",
-    214: "OLIVIA_8_2000",
-    70:  "OLIVIA_16_500",
     73:  "OLIVIA_16_1000",
-    234: "OLIVIA_16_2000",
-    71:  "OLIVIA_32_1000",
-    221: "OLIVIA_32_2000",
-    211: "OLIVIA_64_2000",
     84:  "DOMINOEX_4",
     85:  "DOMINOEX_5",
     86:  "DOMINOEX_8",
@@ -229,14 +218,16 @@ def _populate_from_registry() -> None:
     mode_map.clear()
     name_map.clear()
 
-    # fldigi-standard Olivia speed codes from RSID_PRIMARY
+    # fldigi-standard Olivia speed codes from RSID_PRIMARY. A plain speed code means
+    # FEC = WALSH, as in fldigi: RadioTerminal sends it only for WALSH, and every other
+    # Olivia FEC announces with its own secondary code (radioterminal._get_rsid_tx_audio).
     for _code, pname in RSID_PRIMARY.items():
         n = pname.upper()
         if n.startswith("OLIVIA_"):
             parts = n.split("_")
             if len(parts) == 3:
                 speed = f"{parts[1]}/{parts[2]}"
-                name_map[n] = ("Olivia", "", speed)
+                name_map[n] = ("Olivia", "WALSH", speed)
 
     for mode_name, cfg in RSID_MODE_REGISTRY.items():
         mode_up = mode_name.upper()

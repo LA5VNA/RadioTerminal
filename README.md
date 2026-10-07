@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v168 (26.09.2026)
+**Version:** v169 (06.10.2026)
 
 ---
 

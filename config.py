@@ -97,6 +97,13 @@ OLIVIA_RX_SYNC_CB_MODE = "edge"
 OLIVIA_RX_SYNC_LOCK_BLOCKS = 2
 OLIVIA_RX_QUEUE_KEEP = 256
 OLIVIA_RX_TREAT_NUL_AS_SPACE = True
+# Step 6 (30.09.2026): Olivia gets the v164 receive queue - 600 blocks of 32 ms
+# (19.2 s) instead of the shared AUDIO_QUEUE_MAX_BLOCKS (50 = 1.6 s) with a
+# silent drop. TURBO 16/1000's block search costs more than real time while it
+# acquires; the 50-block queue overflowed and tore holes in the FEC blocks
+# (air test 29-30.09, tests/_test_olivia_turbo16_realtime.py). The callback now
+# counts and logs every dropped block.
+OLIVIA_AUDIO_QUEUE_MAX_BLOCKS = 600
 
 # Olivia framing / codec switches
 OLIVIA_8BIT_ENABLE = False
@@ -160,8 +167,10 @@ OLIVIA_TIMESTAMP_ENABLE = False
 # non-WALSH FEC — they announce with the single combined speed+FEC code (combined_fec_variants
 # below) sent ONCE, so these two constants do not apply there anymore. They still drive the
 # fallback (WALSH, and non-WALSH at an unsupported speed). The speed code stays fldigi-interop.
-OLIVIA_RSID_FEC_REPEATS = 2          # fallback only: how many times to send the ESCAPE+FEC secondary RSID
-OLIVIA_RSID_FEC_DEFER_MS = 12000     # fallback only: RX ms to wait for the FEC RSID after the speed code
+# UNUSED since Olivia WALSH sends only the plain fldigi speed code (read as WALSH on RX) and
+# the fallback sends ESCAPE+FEC once with no speed code. Removal is a separate, pending step.
+OLIVIA_RSID_FEC_REPEATS = 2          # no longer read by the transmitter
+OLIVIA_RSID_FEC_DEFER_MS = 12000     # RX defer; no Olivia RSID arrives without a FEC now
 # Per-FEC TUNING for Olivia (kwargs only). The (module, class) for each FEC come from the
 # shared FEC_DESCRIPTORS table; OLIVIA_FEC_PRESETS is BUILT from these two further down in
 # this file (right after FEC_DESCRIPTORS is defined). A new FEC added to FEC_DESCRIPTORS +
@@ -1588,9 +1597,17 @@ OLIVIA_FEC_PRESETS = {
 # adding a new secondary code, keep it shift-distance >=5 from every other
 # secondary code (RT and fldigi-standard). Code 841 (BitSchreiber/RS) was moved out
 # of the 7xx block for exactly this reason (it shift-collided with 649/THOR50x1).
+# Olivia 8/250 POLAR moved from 745 to 756 the same way: 745 is 715 (BitSchreiber/
+# OOK) shifted one symbol, and on the air 745 was read as 715 (guard
+# tests/_test_rsid_shift_pairs.py).
 # (The earlier 840 move for IFKP/LDPC is retired — that variant was removed above.)
-# Cross-table collisions (a secondary code vs a primary code) are harmless —
-# the two tables are searched in separate decoder states.
+# Cross-table collisions (a secondary code vs a primary code) are harmless only
+# while the ESCAPE burst is heard: the two tables are searched in separate
+# decoder states. If the ESCAPE is missed, the secondary codeword is searched
+# in the primary table, and a one-symbol shift there is read as that primary
+# code (737 Olivia/BCH -> 73 Olivia 16/1000 in 24 of 24 trials without the
+# ESCAPE, 28.09.2026; tests/_test_rsid_shift_pairs.py pins that the pair decodes
+# as itself WITH the ESCAPE). 737 has no menu path (ESCAPE+FEC fallback only).
 # ---------------------------------------------------------------------------
 # ---------------------------------------------------------------------------
 # Presentation / engine descriptor fields
@@ -1655,23 +1672,16 @@ RSID_MODE_REGISTRY = {
         "retune": True,
         # Narrow mode (31.25 Hz tone spacing): follow small sender offsets the
         # interpolated RSID estimate (~1 Hz) can now resolve. Default is 25 Hz.
-        "retune_threshold_hz": 5.0,
+        # Step 13: 0 = always retune. The receiver now tunes between the bins
+        # (olivia_modem.set_rx_freq), so even a 1-5 Hz offset is worth following.
+        "retune_threshold_hz": 0.0,
         "fec_var": "shared_fec_var",
         "valid_fec": ["WALSH", "RS", "GOLAY", "VITERBI", "TURBO",
                       "LDPC", "POLAR", "BCH", "DEEP_FAST"],
         "speed_modes": {
+            # Only the speeds in OLIVIA_SPEED_PRESETS (step 15, 04.10.2026).
             "8/250":    {"rsid_code": 69,  "secondary": False},
             "16/1000":  {"rsid_code": 73,  "secondary": False},
-            "4/125":    {"rsid_code": 203, "secondary": False},
-            "4/250":    {"rsid_code": 75,  "secondary": False},
-            "4/500":    {"rsid_code": 74,  "secondary": False},
-            "8/125":    {"rsid_code": 163, "secondary": False},
-            "8/500":    {"rsid_code": 72,  "secondary": False},
-            "8/1000":   {"rsid_code": 116, "secondary": False},
-            "16/500":   {"rsid_code": 70,  "secondary": False},
-            "16/2000":  {"rsid_code": 234, "secondary": False},
-            "32/1000":  {"rsid_code": 71,  "secondary": False},
-            "64/2000":  {"rsid_code": 211, "secondary": False},
         },
         "fec_variants": {
             "WALSH":     {"rsid_code": 730, "secondary": True},
@@ -1689,11 +1699,12 @@ RSID_MODE_REGISTRY = {
         # detection — no fragile two-part (speed -> defer -> wait-for-FEC) handshake. Only the
         # speeds actually used (8/250, 16/1000) x the experimental FECs. WALSH is deliberately
         # NOT here: it keeps the fldigi-standard speed code above, so fldigi interop is
-        # unchanged. Codes 740-755 are reserved + collision-free.
+        # unchanged. Codes 740-756 are reserved + collision-free;
+        # 745 is left unused (one-symbol shift of 715, see the constraint above).
         # Additive — no consumer yet; the TX/RX rework reads this in a later step.
         "combined_fec_variants": {
             "8/250":   {"RS": 740, "GOLAY": 741, "VITERBI": 742, "TURBO": 743,
-                        "LDPC": 744, "POLAR": 745, "BCH": 746, "DEEP_FAST": 747},
+                        "LDPC": 744, "POLAR": 756, "BCH": 746, "DEEP_FAST": 747},
             "16/1000": {"RS": 748, "GOLAY": 749, "VITERBI": 750, "TURBO": 751,
                         "LDPC": 752, "POLAR": 753, "BCH": 754, "DEEP_FAST": 755},
         },

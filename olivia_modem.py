@@ -274,6 +274,8 @@ class _StreamingPolyphaseUpsampler:
 
 
 class OliviaModem:
+    _PRELOCK_LOOKAHEAD = 2  # later block windows compared before a pre-lock block is taken
+
     def __init__(self, protocol=None, config_obj=None, debug: bool = False, sync_system: Optional[OliviaSyncSystem] = None):
         if config_obj is None:
             raise ValueError("config_obj must be provided")
@@ -308,6 +310,9 @@ class OliviaModem:
         self.center_freq = float(config_obj.OLIVIA_CENTER_FREQ)
         self.reverse = bool(config_obj.OLIVIA_REVERSE)
         self.first_carrier_bin = 0
+        # RX tone offset from the bin grid (Hz): set by an RSID retune (set_rx_freq
+        # alone), 0 after set_center_freq(). See set_rx_freq.
+        self._rx_tune_offset_hz = 0.0
         # TX side (v140): own centre and own copy of the tone plan; both are set in
         # set_tx_freq() (set_center_freq() at the end of __init__).
         self.tx_center_freq = self.center_freq
@@ -361,6 +366,8 @@ class OliviaModem:
         self._sync_lock_blocks = max(1, int(config_obj.OLIVIA_RX_SYNC_LOCK_BLOCKS))
         self._sync_good_block_streak = 0
         self._phase_acquired = False
+        self._pilot_snapped = False
+        self._prelock_lookahead_wait = False  # a pre-lock block waits for later symbols
         self._prelock_emit_bytes: List[int] = []
         self._rx_pad_blocks_seen = 0
         self._rx_text_started = False
@@ -716,18 +723,30 @@ class OliviaModem:
 
     def set_center_freq(self, freq_hz: float) -> None:
         """Move the receiver and the transmitter together (start-up, waterfall
-        click, TX unlock). An RSID retune uses set_rx_freq alone (v140)."""
+        click, TX unlock). An RSID retune uses set_rx_freq alone (v140).
+        The receiver stays on the TX bin grid here: no RX tone offset."""
         self.set_rx_freq(freq_hz)
+        self._rx_tune_offset_hz = 0.0
         self.set_tx_freq(freq_hz)
 
     def set_rx_freq(self, f: float) -> None:
         """RX only: the receiver's expected-tone bin follows f; the TX bin stays.
         v140: the RSID retune path calls this, so a retune can never move the
-        sender's tones away from the centre its own RSID announces."""
+        sender's tones away from the centre its own RSID announces.
+        Step 13: the expected tones follow f exactly, not the nearest whole bin.
+        The sender's tones sit at its canonical centre (effective_tx_freq) plus
+        its dial offset, and the RSID estimate is good to ~1 Hz, so the receiver
+        keeps f minus the canonical centre of its bin and adds it to every tone
+        (_expected_tone_freqs). Snapping to the bin left up to half a bin
+        (7.8 Hz at 8/250, 15.6 Hz at 16/1000) between the two."""
         self.center_freq = float(f)
         self.sync_system.center_freq = self.center_freq
         self.sync_system.reverse = self.reverse
         self.first_carrier_bin = int(self._calc_first_carrier_bin())
+        bin_hz = float(self.int_sr) / float(self.symbol_len)
+        tone_off = float(self.sync_system.get_first_tone_hz()) - self.center_freq
+        canonical = (float(self.first_carrier_bin) - 0.5) * bin_hz - tone_off
+        self._rx_tune_offset_hz = self.center_freq - canonical
 
         if self.debug:
             spacing = self.sync_system.get_tone_spacing_hz()
@@ -1306,12 +1325,13 @@ class OliviaModem:
         # from the bin-quantised frequencies the modulator actually transmits.
         # For Olivia 8/250 the offset is ~7.8 Hz — enough to push the RX
         # detection window off the true peak in a zero-padded FFT.
+        # Plus the RSID retune's offset from the bin grid (step 13, set_rx_freq).
         if self.first_carrier_bin > 0:
             freq_per_bin = self.int_sr / float(self.symbol_len)
             return np.array(
                 [
                     (self.first_carrier_bin + MFSKModulator.CARRIER_SEPAR * i)
-                    * freq_per_bin
+                    * freq_per_bin + self._rx_tune_offset_hz
                     for i in range(self.mode.tones)
                 ],
                 dtype=np.float32,
@@ -1548,6 +1568,70 @@ class OliviaModem:
         self.rx_conf_queue = []
         self._phase_acquired = True
         return True
+
+    # Symbol grid from the start tones (RX only, step 17). The TX pilot is 4 steady tones with
+    # gaps and ends exactly at the first data symbol, so its position gives the data start.
+    # Measured (step 17, out/margin_W*.jsonl): with a 256-sample window the true position
+    # correlates >= 0.835 at -6 dB and 1.0 clean; the strongest false peak is the pilot's own
+    # half repeat (lo-hi-lo-hi shifted two tones) at 0.575 clean. 0.7 sits between them.
+    # A 64-sample window had no margin (0.546 true vs 0.548 false).
+    _PILOT_WIN = 256          # envelope window, samples
+    _PILOT_STEP = 32          # coarse search step, samples (1/8 symbol at 8/250)
+    _PILOT_MIN_CORR = 0.7     # Pearson correlation of the two tone envelopes with the reference
+
+    def _pilot_samples(self) -> int:
+        return int(round(tx_pilot_duration_s(self.config) * float(self.int_sr)))
+
+    def _pilot_envelopes(self, x: np.ndarray, tones) -> np.ndarray:
+        """|moving sum| of x mixed down by each tone: shape (len(tones), len(x) - W + 1)."""
+        W = self._PILOT_WIN
+        n = np.arange(x.size, dtype=np.float64)
+        out = []
+        for f in tones:
+            z = x.astype(np.float64) * np.exp(-2j * np.pi * float(f) / float(self.int_sr) * n)
+            c = np.concatenate(([0.0 + 0.0j], np.cumsum(z)))
+            out.append(np.abs(c[W:] - c[:-W]))
+        return np.vstack(out)
+
+    def _pilot_data_start(self) -> Optional[int]:
+        """Index in rx_buffer of the first data sample, or None while the whole pilot is not
+        in the buffer / the start tones do not correlate with the reference."""
+        L = self._pilot_samples()
+        H = int(self.symbol_hop)
+        W, step = self._PILOT_WIN, self._PILOT_STEP
+        if L <= 0 or H <= 0 or len(self.rx_buffer) < L + 4 * H:
+            return None
+        freqs = self._expected_tone_freqs() + float(self.rx_cfo_hz)
+        tones = (float(freqs[0]), float(freqs[-1]))
+        tpl = getattr(self, "_pilot_tpl", None)
+        if tpl is None or tpl[0] != tones:
+            ref = build_tx_pilot_8k(self.config, self.sync_system, self.center_freq, self.int_sr)
+            if ref.size != L:
+                return None
+            k = np.arange(0, L - W + 1, step)
+            v = self._pilot_envelopes(ref, tones)[:, k].ravel()
+            v = v - v.mean()
+            tpl = (tones, k, v / (np.linalg.norm(v) + 1e-12))
+            self._pilot_tpl = tpl
+        _tones, k, vref = tpl
+        x = self.rx_buffer[-(L + 4 * H):]
+        env = self._pilot_envelopes(x, tones)               # (2, len(x) - W + 1)
+
+        def corr(shifts):
+            idx = shifts[:, None] + k[None, :]
+            m = np.concatenate((env[0][idx], env[1][idx]), axis=1)
+            m = m - m.mean(axis=1, keepdims=True)
+            return (m @ vref) / (np.linalg.norm(m, axis=1) + 1e-12)
+
+        shifts = np.arange(0, 4 * H + 1, step)
+        c = corr(shifts)
+        b = int(np.argmax(c))
+        interior = 0 < b < len(shifts) - 1
+        if c[b] < self._PILOT_MIN_CORR or not interior:
+            return None                                       # weak, or the pilot is not fully in
+        fine = np.arange(max(0, shifts[b] - step), min(4 * H, shifts[b] + step) + 1, 4)
+        s = int(fine[int(np.argmax(corr(fine)))])
+        return len(self.rx_buffer) - x.size + s + L
 
     @staticmethod
     def _is_printable_byte(b: int, allow_high_bytes: bool = False) -> bool:
@@ -1850,6 +1934,19 @@ class OliviaModem:
         if not self._phase_acquired:
             self._acquire_symbol_phase()
 
+        # Pre-lock: once the sender's start tones are all in the buffer, put the playhead on
+        # the data start they point at (the free-running clock above is uniform in
+        # [-0.5, +0.5) symbol; late by > 0.35 symbol the first RS block was lost).
+        if (not self._synced) and (not self._pilot_snapped):
+            t = self._pilot_data_start()
+            if t is not None:
+                self._pilot_snapped = True
+                self._log("SYNC", f"start tones found: data starts at buffer index {t} "
+                                  f"(playhead {self.rx_playhead}); clock put on the sender's grid")
+                self.rx_playhead = int(t)
+                self.rx_sym_queue = []
+                self.rx_conf_queue = []
+
         # process symbols via the playhead
         # rx_buffer is kept, and what has been consumed is trimmed off periodically.
         while self.rx_playhead + self.symbol_len <= len(self.rx_buffer):
@@ -1869,7 +1966,9 @@ class OliviaModem:
             sym, conf, peak_ratio = sym_tuple
 
             # Do not drop symbols aggressively once locked; it can cut off the ending.
-            if (not self._synced) and peak_ratio < self._min_symbol_peak_ratio and conf < (self._min_block_avg_conf * 0.75):
+            # A pre-lock block waiting for its lookahead symbols takes weak ones too, so a
+            # message that ends in digital silence still gets its last block decided.
+            if (not self._synced) and (not self._prelock_lookahead_wait) and peak_ratio < self._min_symbol_peak_ratio and conf < (self._min_block_avg_conf * 0.75):
                 # but let the playhead advance (timing_adjusted_symbol already did)
                 continue
 
@@ -1955,6 +2054,35 @@ class OliviaModem:
                     self.rx_sym_queue = self.rx_sym_queue[1:]
                     self.rx_conf_queue = self.rx_conf_queue[1:]
                     continue
+
+                # Pre-lock, the windows are tried oldest first, so a window that starts a
+                # symbol or two before the real first block can pass the threshold by chance
+                # and be taken before the right one is ever tried (8/250 BCH "En rolig":
+                # 2 symbols early passes at 0.72 >= 0.66; 16/1000 POLAR 0.85 >= 0.80).
+                # So an imperfect pre-lock window is only taken once the next
+                # _PRELOCK_LOOKAHEAD windows have been decoded and none re-encodes better.
+                # ponytail: lookahead 2 = the largest early start measured (step 10b).
+                if (not self._synced) and reenc_ratio < 1.0:
+                    if len(self.rx_sym_queue) < spb + self._PRELOCK_LOOKAHEAD:
+                        self._prelock_lookahead_wait = True
+                        break  # wait for the symbols the later windows need
+                    self._prelock_lookahead_wait = False
+                    best_k, best_r = 0, reenc_ratio
+                    for k in range(1, self._PRELOCK_LOOKAHEAD + 1):
+                        k_syms = self.rx_sym_queue[k:k + spb]
+                        try:
+                            k_dec = self.proto.decode(k_syms, conf=self.rx_conf_queue[k:k + spb])
+                        except Exception:
+                            k_dec = []
+                        k_r = self._reencode_match_ratio(k_syms, k_dec)
+                        if k_r > best_r:
+                            best_k, best_r = k, k_r
+                    if best_k:
+                        self._log("FEC", f"pre-lock window +{best_k} re-encodes better: "
+                                         f"{best_r:.3f} > {reenc_ratio:.3f}")
+                        self.rx_sym_queue = self.rx_sym_queue[best_k:]
+                        self.rx_conf_queue = self.rx_conf_queue[best_k:]
+                        continue
 
                 decoded_out: List[int] = []
                 for b in decoded:
@@ -2088,10 +2216,13 @@ class OliviaModem:
                     self._prelock_emit_bytes = []
                 self.rx_sym_queue = self.rx_sym_queue[1:]
                 self.rx_conf_queue = self.rx_conf_queue[1:]
-# Trim rx_buffer when the playhead has run far ahead
-            if self.rx_playhead > (self.symbol_len * 8):
-                self.rx_buffer = self.rx_buffer[self.rx_playhead :]
-                self.rx_playhead = 0
+# Trim rx_buffer when the playhead has run far ahead. Pre-lock keep the start tones
+            # plus one symbol behind the playhead so _pilot_data_start can see the whole pilot;
+            # locked, trim as before.
+            keep = 0 if self._synced else int(self._pilot_samples() + self.symbol_len + 2 * self.symbol_hop)
+            if self.rx_playhead > keep + (self.symbol_len * 8):
+                self.rx_buffer = self.rx_buffer[self.rx_playhead - keep :]
+                self.rx_playhead = keep
 
         # Tail flush: once the signal has gone quiet, retry the last blocks with softer thresholds.
         quiet_s = float(self.config.OLIVIA_RX_TAIL_QUIET_S)
@@ -2164,6 +2295,8 @@ class OliviaModem:
                 self._prelock_emit_bytes = []
                 self._rx_text_started = False
                 self._phase_acquired = False
+                self._pilot_snapped = False
+                self._prelock_lookahead_wait = False
                 self._walsh_repair_prev = None
                 self._emit_sync(False, 0.0, None)
         else:
@@ -2194,6 +2327,8 @@ class OliviaModem:
         self._sync_good_block_streak = 0
         self._rx_pad_blocks_seen = 0
         self._phase_acquired = False
+        self._pilot_snapped = False
+        self._prelock_lookahead_wait = False
         self._frame_rx_buf = bytearray()
         self._prelock_emit_bytes = []
         self._rx_text_started = False

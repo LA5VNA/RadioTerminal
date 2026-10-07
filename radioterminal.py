@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 168
-APP_VERSION_DATE = "26.09.2026"
+APP_VERSION = 169
+APP_VERSION_DATE = "06.10.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
@@ -159,9 +159,10 @@ PROTOCOL NOTES
    • Master watchdog: gives up after 8 unsuccessful retransmits.
    • Slave watchdog: gives up after 5 × T_retransmit (min 90 s)
      of silence in LINKED phase.
-   • Role swap (slave wants to send): slave's first TX frame
-     carries the BREAKIN flag. Master detects it, swaps to IRS,
-     and ACKs with CS2. Same payload is then ACKed normally.
+   • No turn-taking: every frame carries both the acknowledgement
+     of the peer's last frame and this station's own text, so both
+     stations send on every exchange (wintor_link.py). There is no
+     break-in.
 
    • UTF-8 chars (æ, ø, å, ä, …) are transmitted byte-exact in
      ASCII mode. Frames containing only 7-bit ASCII still use
@@ -2919,11 +2920,23 @@ class RadioTerminalGui:
         # freq to separate a real on-air frequency offset from a clean on-frequency burst.
         self._dbg(f"RSID-TX: system={system} fec={fec_type} centre={center_freq:.2f}Hz "
                   f"sr={output_sr:.0f} (exact RSID generation frequency)")
+        if system == "OLIVIA" and str(fec_type).upper().strip() == "WALSH":
+            # Olivia + WALSH announces exactly like fldigi: the standard primary speed
+            # code (69 = 8/250, 73 = 16/1000, ...), sent ONCE - no ESCAPE, no FEC code
+            # 730, no repeats. The receiver reads a plain Olivia speed code as WALSH
+            # (rsid.py, _populate_from_registry). The other FECs never send a plain speed
+            # code (combined code, or the ESCAPE+FEC fallback below), so they cannot be
+            # mistaken for WALSH.
+            speed_code = make_rsid_audio(system, center_freq, output_sr, amplitude,
+                                         olivia_speed, fec_type="")
+            if speed_code is None:
+                self._dbg(f"RSID-TX SKIPPED: no Olivia speed code for {olivia_speed}")
+                return None
+            return np.concatenate([speed_code,
+                                   np.zeros(int(output_sr * gap_s), dtype=np.float32)])
         if system in ("OLIVIA",) and fec_type:
             from rsid import (make_rsid_audio as _mk, get_combined_rsid as _gc,
                               generate_extended_rsid_audio as _gx, RSID_ESCAPE as _ESC)
-            reps = max(1, int(getattr(config, "OLIVIA_RSID_FEC_REPEATS", 2)))
-            fec_gap = np.zeros(int(output_sr * 1.0), dtype=np.float32)
             gap = np.zeros(int(output_sr * gap_s), dtype=np.float32)
 
             # Non-WALSH FEC at a SUPPORTED speed -> a SINGLE self-sufficient code that
@@ -2934,28 +2947,20 @@ class RadioTerminalGui:
             # (reps>1) that the user asked to drop for non-WALSH FECs. The combined code is a
             # strong RS-coded secondary, so a single detection is reliable; the repeat-
             # detection no-reset fix also means any re-detections no longer wipe the decode.
-            # (WALSH and the unsupported-speed two-part fallback below are deliberately
-            # unchanged; `reps`/`fec_gap` still drive that fallback path.)
             combined = _gc(system, olivia_speed, fec_type)
             if combined is not None:
                 one = _gx(_ESC, combined[0], center_freq, output_sr, amplitude)
                 return np.concatenate([one, gap])
 
-            # Fallback: WALSH (fldigi-interoperable — keeps the standard speed code) or a
-            # non-WALSH FEC at an unsupported speed -> the original two-part speed + ESCAPE/FEC
-            # handshake (unchanged).
-            speed_audio = _mk(system, center_freq, output_sr, amplitude, olivia_speed, fec_type="")
+            # Fallback: a non-WALSH FEC at a speed with no combined code. Not reachable
+            # today: the menu, the config guard (_apply_olivia_speed_mode runs 8/250 for
+            # a speed without settings, step 14) and the rsid-sweep tools (8/250 and
+            # 16/1000 only, step 15) all end at a speed that has a combined code. Kept
+            # as a safety net. Sends the ESCAPE+FEC secondary ONCE and NO plain speed
+            # code, since a plain speed code now means WALSH. The receiver keeps its
+            # current speed.
             fec_audio = _mk(system, center_freq, output_sr, amplitude, olivia_speed, fec_type=fec_type)
-            parts = []
-            if speed_audio is not None:
-                parts.append(speed_audio)
-                parts.append(fec_gap)
-            if fec_audio is not None:
-                for _r in range(reps):
-                    if _r > 0:
-                        parts.append(fec_gap)
-                    parts.append(fec_audio)
-            return np.concatenate(parts + [gap]) if parts else None
+            return np.concatenate([fec_audio, gap]) if fec_audio is not None else None
         audio = make_rsid_audio(system, center_freq, output_sr, amplitude, olivia_speed,
                                 fec_type=fec_type)
         if audio is not None:
@@ -5022,7 +5027,10 @@ class RadioTerminalGui:
 
             self.Olivia_modem.set_rx_lock(None)
             self.Olivia_arq = None
-            self.Olivia_audio_queue = queue.Queue(maxsize=int(config.AUDIO_QUEUE_MAX_BLOCKS))
+            # Step 6: the v164 counted queue (config.OLIVIA_AUDIO_QUEUE_MAX_BLOCKS).
+            # Keep the next line on ONE line: tests/_test_olivia_turbo16_realtime.py reads it.
+            self._olivia_dropped_blocks = 0
+            self.Olivia_audio_queue = queue.Queue(maxsize=int(getattr(config, "OLIVIA_AUDIO_QUEUE_MAX_BLOCKS", 600)))
             self.Olivia_transmitting = False
             self.Olivia_rx_mute_until = 0.0
 
@@ -5100,9 +5108,17 @@ class RadioTerminalGui:
                 config.AUDIO_INPUT_LATENCY)
 
             self.Olivia_running = True
+            # Step 8 (F1): each receive thread gets its own stop signal.  The
+            # shared Olivia_running flag is True again after a quick restart,
+            # so an old thread still inside a slow block (longer than
+            # rx_join_timeout) would go on decoding the NEW queue and modem.
+            # The event rides on the thread object, so the worker keeps its
+            # plain (self) signature (tests/_test_rsid_worker_wait.py).
+            self._olivia_rx_stop = threading.Event()
             self.Olivia_rx_thread = threading.Thread(
                 target=self.Olivia_rx_worker, daemon=True,
             )
+            self.Olivia_rx_thread.olivia_stop_ev = self._olivia_rx_stop
             self.Olivia_rx_thread.start()
 
             self._dbg(
@@ -5111,7 +5127,9 @@ class RadioTerminalGui:
             )
             self.start_stop_button.config(text="Stop", state=tk.NORMAL)
             self.send_button.config(state=tk.NORMAL)
-            self.status_var.set("Olivia running")
+            # A speed without settings left a note (_apply_olivia_speed_mode, RSID).
+            self.status_var.set(getattr(self, "_olivia_speed_note", "") or "Olivia running")
+            self._olivia_speed_note = ""
 
             if self.rsid_enabled:
                 self._start_rsid_receiver()
@@ -5316,7 +5334,21 @@ class RadioTerminalGui:
         """Update config.OLIVIA_* params to match selected speed mode."""
         mode = (self.olivia_speed_var.get() if hasattr(self, "olivia_speed_var") else "8/250") or "8/250"
         presets = getattr(config, "OLIVIA_SPEED_PRESETS", {})
-        p = presets.get(mode, presets.get("8/250", {}))
+        if mode not in presets:
+            # A speed without settings (config.OLIVIA_SPEED_MODE, a test tool) runs
+            # 8/250 and is called 8/250 everywhere - status bar, mode summary, log and
+            # the RSID announced on TX - instead of keeping the unsupported label.
+            msg = f"Olivia {mode} is not supported. Running 8/250."
+            print(f"[OLIVIA] {msg}")
+            self._dbg(msg)
+            if hasattr(self, "status_var"):
+                self.status_var.set(msg)
+            # start_olivia overwrites the status bar; it shows this note instead.
+            self._olivia_speed_note = msg
+            mode = "8/250"
+            if hasattr(self, "olivia_speed_var"):
+                self.olivia_speed_var.set(mode)
+        p = presets.get(mode, {})
         if not p:
             return
         config.OLIVIA_SPEED_MODE = mode
@@ -9062,6 +9094,7 @@ class RadioTerminalGui:
                 except Exception:
                     pass
 
+            self._rattlegram_dropped_blocks = 0   # step 6: counted drops, queue size unchanged
             self.RATTLEGRAM_audio_queue = queue.Queue(maxsize=int(config.AUDIO_QUEUE_MAX_BLOCKS))
             self.RATTLEGRAM_transmitting = False
             self.RATTLEGRAM_rx_mute_until = 0.0
@@ -9177,6 +9210,12 @@ class RadioTerminalGui:
             mono = indata[:, 0].copy()
             if not q.full():
                 q.put_nowait(mono)
+            else:
+                # Step 6: receive-side count and log only; the NEWEST block is
+                # still discarded as before (no change to what the modem gets).
+                self._rattlegram_dropped_blocks = getattr(self, "_rattlegram_dropped_blocks", 0) + 1
+                self._dbg(f"Rattlegram RX queue overflow: dropped {self._rattlegram_dropped_blocks} "
+                          f"block(s) (queue {q.maxsize}) - the newest block is discarded")
         except Exception:
             pass
 
@@ -9346,6 +9385,7 @@ class RadioTerminalGui:
                 except Exception:
                     pass
 
+            self._rghf_dropped_blocks = 0   # step 6: counted drops, queue size unchanged
             self.RGHF_audio_queue = queue.Queue(maxsize=int(config.AUDIO_QUEUE_MAX_BLOCKS))
             self.RGHF_transmitting = False
             self.RGHF_rx_mute_until = 0.0
@@ -9457,6 +9497,11 @@ class RadioTerminalGui:
             mono = indata[:, 0].copy()
             if not q.full():
                 q.put_nowait(mono)
+            else:
+                # Step 6: count and log only; the NEWEST block is still discarded as before.
+                self._rghf_dropped_blocks = getattr(self, "_rghf_dropped_blocks", 0) + 1
+                self._dbg(f"RGHF RX queue overflow: dropped {self._rghf_dropped_blocks} "
+                          f"block(s) (queue {q.maxsize}) - the newest block is discarded")
         except Exception:
             pass
 
@@ -11947,7 +11992,10 @@ class RadioTerminalGui:
         
         was_running = self.Olivia_running
         self.Olivia_running = False
-        
+        stop_ev = getattr(self, "_olivia_rx_stop", None)
+        if stop_ev is not None:
+            stop_ev.set()
+
         if not was_running and not self.Olivia_modem:
             self.status_var.set("Stopped")
             return
@@ -12041,6 +12089,13 @@ class RadioTerminalGui:
         try:
             q.put_nowait(block)
         except (queue.Full, AttributeError):
+            # Step 6: count and log EVERY dropped block (the oldest is dropped,
+            # the newest kept, as before), so a log can say "0 queue drops" or
+            # name the loss; before, the block was dropped silently.
+            self._olivia_dropped_blocks = getattr(self, "_olivia_dropped_blocks", 0) + 1
+            self._dbg(f"Olivia RX queue overflow: dropped {self._olivia_dropped_blocks} block(s) "
+                      f"(queue {q.maxsize}, {getattr(config, 'OLIVIA_SPEED_MODE', '?')} "
+                      f"{getattr(config, 'OLIVIA_FEC_NAME', '?')}) - the FEC block in flight is lost")
             try:
                 q.get_nowait()
             except (queue.Empty, AttributeError):
@@ -12051,8 +12106,13 @@ class RadioTerminalGui:
                 pass
 
     def Olivia_rx_worker(self):
-        """RX worker thread for Olivia - filters sync info like SCAMP"""
-        while self.Olivia_running:
+        """RX worker thread for Olivia - filters sync info like SCAMP.
+
+        stop_ev is this thread's own stop signal (step 8, F1): start_Olivia
+        puts it on the thread object, stop_Olivia sets it.
+        """
+        stop_ev = threading.current_thread().olivia_stop_ev
+        while self.Olivia_running and not stop_ev.is_set():
             # All queue-driven workers: while the RSID handler
             # holds _rsid_buffering, WAIT without consuming.  The old check
             # sat AFTER queue.get(), so the ~40 ms buffering window at an
@@ -12072,26 +12132,29 @@ class RadioTerminalGui:
             except queue.Empty:
                 continue
             
-            if not self.Olivia_running:
+            if not self.Olivia_running or stop_ev.is_set():
                 break
-            
+
             if self.Olivia_transmitting:
                 continue
-            
+
             modem = self.Olivia_modem
-            if modem is None:
+            if modem is None or stop_ev.is_set():
                 continue
-            
+
             try:
                 txt = modem.process_buffer(block)
             except Exception as e:
                 if self.Olivia_running:
                     print(f"[Olivia RX Error] {e}")
                 continue
-            
+
             if not txt:
                 continue
-            
+            # A stopped session's text is not shown.
+            if stop_ev.is_set():
+                break
+
             # Filter out sync information like SCAMP does - only show clean text
             import re
             # Remove "[... RX]:" prefix without eating real message whitespace.
@@ -12103,10 +12166,6 @@ class RadioTerminalGui:
             # Only do this if we actually stripped an RX prefix (otherwise we might delete real whitespace).
             if _rx_subs and txt_clean and txt_clean[0] in (' ', '\t'):
                 txt_clean = txt_clean[1:]
-            # Remove dots (sync indicators) that come at the start of lines
-            txt_clean = re.sub(r'^\.+\n?', '', txt_clean, flags=re.MULTILINE)
-            # Remove dots-only lines
-            txt_clean = re.sub(r'^\.+\s*$', '', txt_clean, flags=re.MULTILINE)
             # Only trim line breaks introduced by framing/debug output.
             # Keep spaces so multi-chunk messages keep correct word spacing.
             txt_clean = txt_clean.strip("\r\n")
@@ -15419,6 +15478,8 @@ class RadioTerminalGui:
                     # stays where the operator put it, so the sender's tones
                     # never walk away from the centre its own RSID announces
                     # (grid defect: B one bin under its RSID, A deaf).
+                    # Step 13: the receiver's tones follow center_freq exactly,
+                    # between the bins (OliviaModem.set_rx_freq).
                     self.Olivia_modem.set_rx_freq(center_freq)
                 elif self.tx_freq_locked:
                     # TX locked at 1500: a waterfall click moves RX and TX back
@@ -16987,8 +17048,7 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
         gap_s = float(args.rsid_gap)
         app.rsid_enabled = True
 
-        OLIVIA_SPEEDS = ["8/250", "16/1000", "4/125", "4/250", "4/500", "8/125",
-                         "8/500", "8/1000", "16/500", "16/2000", "32/1000", "64/2000"]
+        OLIVIA_SPEEDS = ["8/250", "16/1000"]
         OLIVIA_FECS = ["WALSH", "RS", "GOLAY", "VITERBI", "TURBO", "LDPC",
                        "POLAR", "BCH", "DEEP_FAST"]
         SWEEP = [
@@ -17254,8 +17314,7 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
         # --rsid-only takes a comma list of systems (v158): "SCAMP,IFKP,RTTY"
         only = [s.strip() for s in (args.rsid_only or "").upper().split(",") if s.strip()]
 
-        OLIVIA_SPEEDS = ["8/250", "16/1000", "4/125", "4/250", "4/500", "8/125",
-                         "8/500", "8/1000", "16/500", "16/2000", "32/1000", "64/2000"]
+        OLIVIA_SPEEDS = ["8/250", "16/1000"]
         OLIVIA_FECS = ["WALSH", "RS", "GOLAY", "VITERBI", "TURBO", "LDPC",
                        "POLAR", "BCH", "DEEP_FAST"]
         SWEEP = [
@@ -17266,13 +17325,15 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
             ("FHSS8", {"fhss_rs": False}, "FHSS8/NONE"),
             ("CSS", {"css_sf": 6}, "CSS/SF6_RS"),
             ("CSS", {"css_sf": 7}, "CSS/SF7_RS"),
+            ("CSS", {"css_sf": "7V"}, "CSS/SF7_VITERBI"),
             ("IFKP", {"ifkp_fec": "VITERBI"}, "IFKP/VITERBI"),
             ("BITSCHREIBER", {"bs_fec": "OOK"}, "BS/OOK"),
             ("BITSCHREIBER", {"bs_fec": "VITERBI"}, "BS/VITERBI"),
             ("BITSCHREIBER", {"bs_fec": "RS"}, "BS/RS"),
             ("RATTLEGRAM", {}, "RATTLEGRAM/POLAR"),
             ("RGHF", {}, "RGHF/POLAR"),
-            ("VGR4FSK", {}, "VGR4FSK/VGR"),
+            ("VGR4FSK", {"vgr_fec": "VGR"}, "VGR4FSK/VGR"),
+            ("VGR4FSK", {"vgr_fec": "DI"}, "VGR4FSK/DI"),
             ("RTTY", {"rtty_fec": "RS"}, "RTTY/RS"),
             ("RTTY", {"rtty_fec": "VITERBI"}, "RTTY/VITERBI"),
             ("RTTY", {"rtty_fec": "DUAL"}, "RTTY/DUAL"),
@@ -17282,8 +17343,17 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
                   for s in OLIVIA_SPEEDS]
         SWEEP += [("OLIVIA", {"olivia_speed": "8/250", "shared_fec": f}, f"OLIVIA FEC {f}")
                   for f in OLIVIA_FECS]
+        # The other combined codes (16/1000, 748-755).
+        SWEEP += [("OLIVIA", {"olivia_speed": s, "shared_fec": f}, f"OLIVIA {s} FEC {f}")
+                  for s in ("16/1000",) for f in OLIVIA_FECS if f != "WALSH"]
         if only:
             SWEEP = [e for e in SWEEP if e[0].upper() in only]
+        # --rsid-pick: these labels, in this order (a label may repeat).
+        pick = [p.strip() for p in (getattr(args, "rsid_pick", "") or "").split(",") if p.strip()]
+        if pick:
+            by_label = {e[2]: e for e in SWEEP}
+            SWEEP = [by_label[p] for p in pick if p in by_label]
+        SWEEP = SWEEP[int(getattr(args, "rsid_skip", 0)):]
         if int(getattr(args, "rsid_limit", 0)) > 0:
             SWEEP = SWEEP[:int(args.rsid_limit)]
 
@@ -17305,8 +17375,11 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
             # transmitted code 725 and all Olivia speeds code 730.)
             if "fhss_rs" in st:
                 app.fhss_rs_enabled = st["fhss_rs"]
+            if "vgr_fec" in st:
+                config.VGR4FSK_FEC_VARIANT = st["vgr_fec"]
             if "css_sf" in st:
-                config.CSS_SPREADING_FACTOR = st["css_sf"]
+                # "7V" = SF7 + Viterbi; start_css() derives both from css_sf_var.
+                config.CSS_SPREADING_FACTOR = 7 if st["css_sf"] == "7V" else st["css_sf"]
                 if hasattr(app, "css_sf_var"):
                     app.css_sf_var.set(str(st["css_sf"]))
             if "ifkp_fec" in st and hasattr(app, "ifkp_fec_var"):
@@ -18383,6 +18456,11 @@ def main():
                      help="modem the rsid-listen receiver keeps running to capture audio")
     _ap.add_argument("--rsid-limit", type=int, default=0, dest="rsid_limit",
                      help="rsid-sweep: only TX the first N modes (0 = all)")
+    _ap.add_argument("--rsid-skip", type=int, default=0, dest="rsid_skip",
+                     help="rsid-msg-sweep: skip the first N entries (before --rsid-limit)")
+    _ap.add_argument("--rsid-pick", default="", dest="rsid_pick",
+                     help="rsid-msg-sweep: comma list of entry labels to send, in that "
+                          "order (e.g. 'OLIVIA FEC POLAR,OLIVIA FEC BCH')")
     _ap.add_argument("--rsid-amp-sweep", default="", dest="rsid_amp_sweep",
                      help="rsid-sweep: comma list of RSID amplitudes; full mode sweep "
                           "is repeated at each (low-SNR test). Empty = single run at config default.")

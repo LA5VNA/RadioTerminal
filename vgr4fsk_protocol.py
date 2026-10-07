@@ -20,6 +20,7 @@ Independent of all other modem protocols (FHSS, CSS, Olivia etc.).
 
 from __future__ import annotations
 
+import codecs
 import zlib
 from typing import List, Optional
 
@@ -89,7 +90,14 @@ class VGR4FSKProtocol:
             if partial_plen <= 0:
                 return ""
             partial_payload = safe[2:2 + partial_plen]
-            return bytes(partial_payload).decode("utf-8", errors="replace")
+            # The cut lands on a byte boundary, not a character boundary: a
+            # two-byte character ('å') split by the cut must be held back
+            # until its second byte arrives, or the progressive printer shows
+            # U+FFFD for it and never rewrites (measured on the air
+            # 05.10.2026, row 10i, character 17).  final=False keeps the
+            # incomplete tail out of the returned text.
+            return codecs.getincrementaldecoder("utf-8")("replace").decode(
+                bytes(partial_payload), final=False)
         payload = safe[2:2 + plen]
         crc_rx = (safe[2 + plen] << 8) | safe[2 + plen + 1]
         crc_calc = zlib.crc32(bytes(payload)) & 0xFFFF
