@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v169
- Date    : 06.10.2026
+ Version : v170
+ Date    : 10.10.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -34,6 +34,25 @@
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
 ================================================================================
+ v170 (10.10.2026)   - RSID: a station up to 750 Hz from the centre frequency
+                       now switches the receiver (was 500 Hz). A code that
+                       follows an ESCAPE must still lie within 100 Hz of it.
+                     - RTTY with FEC: one lost or extra character no longer
+                       turns the rest of the message into garbage; the
+                       receiver re-aligns its FEC blocks after the slip.
+                     - Rattlegram-HF-ARQ: the debug log no longer reports a
+                       repeated frame after a QRT, when nothing is sent.
+                     - IFKP+: the live preview's time guard reads a precise
+                       clock, so the preview is no longer stopped by mistake
+                       on Windows.
+                     - Recording: a WAV recording keeps its sample rate when
+                       RSID switches to a mode with another rate; before, it
+                       played back too short and too high.
+                     - Air test 10.-11.10.2026 (two radios, 560-character
+                       text): every row PASS except RTTY, which received the
+                       whole message (549/549) but showed noise text after
+                       the end. Full test suite: 85 tests, 0 failed.
+
  v169 (06.10.2026)   - Olivia receive fixes: the receiver follows the other
                        station's frequency exactly after an RSID (no longer
                        snapped to the nearest tone bin); the symbol clock is

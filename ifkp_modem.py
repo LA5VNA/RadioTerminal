@@ -765,7 +765,7 @@ class IFKPModem:
         if n_blocks <= self._rx_preview_blocks:
             return
 
-        started = time.monotonic()
+        started = time.perf_counter()
         for b in range(self._rx_preview_blocks, n_blocks):
             s0 = b * spb
             try:
@@ -777,7 +777,7 @@ class IFKPModem:
                 out = out + [0] * (bpb - len(out))
             self._rx_preview_bytes.extend(out[:bpb])
         self._rx_preview_blocks = n_blocks
-        cost = time.monotonic() - started
+        cost = time.perf_counter() - started
         if self._preview_max_cost_s > 0.0 and cost > self._preview_max_cost_s:
             self._preview_too_slow = True
             self._log(

@@ -1275,12 +1275,12 @@ class RTTYModem:
         # test); the probe score breaks ties. The probe alone passes plain RTTY in DUAL
         # and VITERBI (every parity bit reads 0 and still "decodes"): a VITERBI receiver
         # kept 3 of 13 characters of a real plain-RTTY recording, and DUAL replaced exact text with garbage.
+        conf = [bi for bi in range(len(rx_chars) - (cpb - 1)) if self._fec_block_confirms(bi)]
         best_offset = 0
         best_score = -1
         best_key = (-1, -1)
         for off in range(cpb):
-            n_conf = sum(1 for bi in range(off, len(rx_chars) - (cpb - 1), cpb)
-                         if self._fec_block_confirms(bi))
+            n_conf = sum(1 for bi in conf if bi % cpb == off)
             n_ok = self._rs_probe_at_offset(off, rx_chars, rx_am, rx_am_c, rx_fsk_c)
             if (n_conf, n_ok) > best_key:
                 best_key = (n_conf, n_ok)
@@ -1303,22 +1303,42 @@ class RTTYModem:
         if am_unusable:
             return ""
 
-        if best_offset > 0:
-            rx_chars = rx_chars[best_offset:]
-            rx_am = rx_am[best_offset * 5:]
-            rx_am_c = rx_am_c[best_offset * 5:]
-            rx_fsk_c = rx_fsk_c[best_offset:]
-
         if len(rx_chars) < cpb:
             return ""
 
+        # Block re-sync. One lost or extra character moves every later block off the
+        # alignment, and one alignment for the whole message decoded the rest as
+        # garbage (air test 05.10.2026: one character lost, 423 of 549 right). A new
+        # part starts where the confirmed blocks change alignment, and each part is
+        # decoded on its own. A part keeps its last confirmed block when the next
+        # part's first block starts inside that block's pad characters.
+        parts = []
+        start, last = conf[0] % cpb, conf[0]
+        for bi in conf[1:]:
+            if (bi - last) % cpb:
+                cut = bi - max(0, bi - last - cpb) // cpb * cpb
+                parts.append((start, max(cut, last + cpb) if bi >= last + dc else cut))
+                start = cut
+            last = bi
+        parts.append((start, len(rx_chars)))
+        if len(parts) > 1:
+            self._log("FEC", f"block re-sync: {len(parts)} parts (start, end) {parts}")
+
         all_decoded: List[int] = []
-        if self.fec_mode == "DUAL":
-            all_decoded = self._decode_dual_blocks(rx_chars, rx_am, rx_am_c, rx_fsk_c)
-        elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-            all_decoded = self._decode_viterbi_blocks(rx_chars, rx_am, rx_am_c, rx_fsk_c)
-        else:
-            all_decoded = self._decode_rs_blocks(rx_chars, rx_am, rx_am_c, rx_fsk_c)
+        for s, e in parts:
+            part = (rx_chars[s:e], rx_am[s * 5:e * 5], rx_am_c[s * 5:e * 5], rx_fsk_c[s:e])
+            if self.fec_mode == "DUAL":
+                all_decoded += self._decode_dual_blocks(*part)
+            elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
+                all_decoded += self._decode_viterbi_blocks(*part)
+            else:
+                all_decoded += self._decode_rs_blocks(*part)
+            # The characters after a part's last whole block (the block with the
+            # slip) are kept as received, as a failed block is, so a shift code
+            # among them still sets LTRS/FIGS for the next part.
+            if e < len(rx_chars):
+                full = s + (e - s) // cpb * cpb
+                all_decoded += rx_chars[full:min(full + dc, e)]
 
         return self.proto.baudot_to_string(all_decoded).strip()
 

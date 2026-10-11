@@ -1358,11 +1358,12 @@ class RGHFARQModem:
             return
         self._awaiting_reply = False
         self._retx_count += 1
-        self._log(f"T_retransmit elapsed -> repeat frame (retx#{self._retx_count})")
         with self._runner_lock:
             frame = self.runner.repeat_last_frame()
             if frame is None:
                 return
+            # Logged only here: after a QRT-ACK there is no frame left and nothing is sent.
+            self._log(f"T_retransmit elapsed -> repeat frame (retx#{self._retx_count})")
             try:
                 self._pending_tx_audio = self.phy.render_frame(frame)
             except Exception as e:

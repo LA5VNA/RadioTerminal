@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v169 (06.10.2026)
+**Version:** v170 (10.10.2026)
 
 ---
 
@@ -67,9 +67,9 @@ invite a decode fldigi cannot complete.
 ## Features
 
 - **Waterfall** spectrum display (PyQt5 + pyqtgraph, run as a subprocess)
-- **RSID** automatic mode identification (transmit and receive; since v141 the detector has no half-bin blind spots - every radio offset is read)
+- **RSID** automatic mode identification (transmit and receive; since v141 the detector has no half-bin blind spots - every radio offset is read; since v170 a code is accepted up to 750 Hz from the centre frequency, was 500 Hz)
 - **CAT control + PTT keying** — ICOM CI-V CAT and RS-232 line PTT
-- **WAV recording and playback** of transmissions
+- **WAV recording and playback** of transmissions (since v170 a recording keeps its sample rate when RSID switches to a mode with another rate)
 - **TX output-level control** — per-mode plus a master TX-level slider and a live
   *Peak out* meter (since v161 fed for the whole transmission, since v162 in SCAMP too)
 - **RX level meter** — a *Peak in* bar (since v162) shows the sound-card input level the

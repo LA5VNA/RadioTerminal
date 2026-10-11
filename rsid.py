@@ -880,7 +880,7 @@ class RSIDDecoder:
             # happened to fall inside the window - which switched it out of the
             # mode in mid-QSO and left it deaf (v77).
             ref_freq = self._escape_freq if self._escape_freq > 0.0 else self.center_freq
-            ref_tol = RSID_ESCAPE_FREQ_TOL if self._escape_freq > 0.0 else 500.0
+            ref_tol = RSID_ESCAPE_FREQ_TOL if self._escape_freq > 0.0 else 750.0
             if ref_freq > 0.0 and abs(freq_hz - ref_freq) > ref_tol:
                 print(f"[RSID:REJECT] {name} code={code} freq={freq_hz:.1f}Hz too far "
                       f"from {'its ESCAPE at' if self._escape_freq > 0.0 else 'center'} "

@@ -86,10 +86,28 @@ class WavController:
             return
         if self.ctx.is_self_transmitting():
             return
+        block = indata[:, 0].copy()
+        # An RSID switch can move the running modem to another rate after start()
+        # fixed _record_sr; resample to it so the WAV header stays true.
+        sr = float(self.ctx.active_sample_rate())
         with self._lock:
-            if self._recording:
-                self._buffers.append(indata[:, 0].copy())
-                self._sample_count += len(self._buffers[-1])
+            if not self._recording:
+                return
+            if sr != self._record_sr:
+                # Linear interpolation, phase carried across blocks (no drift, no seams).
+                if getattr(self, "_rs_sr", None) != sr:
+                    self._rs_sr, self._rs_in, self._rs_out, self._rs_last = sr, 0, 0, block[0]
+                step = sr / self._record_sr
+                n = len(block)
+                k_end = int((self._rs_in + n - 1) / step) + 1
+                pos = np.arange(self._rs_out, k_end) * step
+                block = np.interp(pos, np.arange(self._rs_in - 1, self._rs_in + n),
+                                  np.concatenate(([self._rs_last], block))).astype(np.float32)
+                self._rs_in, self._rs_out, self._rs_last = self._rs_in + n, k_end, indata[-1, 0]
+            else:
+                self._rs_sr = None
+            self._buffers.append(block)
+            self._sample_count += len(block)
 
     def record_tx(self, audio: np.ndarray) -> None:
         """Capture TX audio so transmitted signals are saved into the recording.
