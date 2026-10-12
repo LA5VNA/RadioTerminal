@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 170
-APP_VERSION_DATE = "10.10.2026"
+APP_VERSION = 171
+APP_VERSION_DATE = "12.10.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """

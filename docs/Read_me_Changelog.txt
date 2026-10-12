@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v170
- Date    : 10.10.2026
+ Version : v171
+ Date    : 12.10.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -34,6 +34,16 @@
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
 ================================================================================
+ v171 (12.10.2026)   - Olivia: the receiver no longer drops a block when the
+                       PC stalls for a few seconds in the middle of a
+                       message. The receive timers now count received audio
+                       instead of reading the PC clock. Transmit unchanged.
+                     - Air test 11.-12.10.2026 (two radios, 560-character
+                       text): 12 of 12 Olivia rows PASS on the first try
+                       (8/250 and 16/1000, sender at 1500, 1510, 1540 and
+                       800 Hz, speed switch by RSID). Full test suite: 86
+                       tests, 0 failed.
+
  v170 (10.10.2026)   - RSID: a station up to 750 Hz from the centre frequency
                        now switches the receiver (was 500 Hz). A code that
                        follows an ESCAPE must still lie within 100 Hz of it.

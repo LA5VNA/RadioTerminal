@@ -372,6 +372,8 @@ class OliviaModem:
         self._rx_pad_blocks_seen = 0
         self._rx_text_started = False
         self._rx_last_active_ts = 0.0
+        # Audio time fed to RX (s); the RX timers use it, so a stalled thread cannot age a block.
+        self._rx_clock_s = 0.0
         self._rx_decim_factor = 1
         self._rx_decim_taps = None
         self._rx_decim_state = None
@@ -1918,18 +1920,19 @@ class OliviaModem:
 
         # Resample to 8k (stateful to avoid chunk-boundary artifacts).
         block_8k = self._resample_rx_block(block)
+        self._rx_clock_s += block_8k.size / self.int_sr
         if block_8k.size:
             try:
                 rms = float(np.sqrt(np.mean(np.square(block_8k.astype(np.float32)))))
             except Exception:
                 rms = 0.0
             if rms > (float(self.config.SQUELCH_THRESHOLD) * 0.5):
-                self._rx_last_active_ts = time.time()
+                self._rx_last_active_ts = self._rx_clock_s
 
         self.rx_buffer = np.concatenate((self.rx_buffer, block_8k))
 
         out_txt = ""
-        now = time.time()
+        now = self._rx_clock_s
 
         if not self._phase_acquired:
             self._acquire_symbol_phase()
@@ -2143,7 +2146,7 @@ class OliviaModem:
                     self.rx_sym_queue = self.rx_sym_queue[spb:]
                     self.rx_conf_queue = self.rx_conf_queue[spb:]
                     # Sync status: we have a good block
-                    self._last_good_block_ts = time.time()
+                    self._last_good_block_ts = self._rx_clock_s
                     self.last_sync_score = float(avg_conf)
                     self.last_sync_center_freq = float(self.center_freq)
                     actual_freq = float(self.center_freq + self.rx_cfo_hz)
