@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v171 (12.10.2026)
+**Version:** v173 (27.10.2026)
 
 ---
 
@@ -78,6 +78,10 @@ invite a decode fldigi cannot complete.
   (HFCSS since v159 also reports *message complete* on the last frame of a message)
 - **Live preview** (v160): HFCSS and IFKP+ show the text already decoded in blue while
   the frame is still arriving; the CRC-checked text replaces it at frame end
+- **RTTY line breaks and FEC safeguards** (v172): received lines and empty lines are shown
+  as sent, the FEC text replaces the plain text only when the FEC proved itself, and the
+  sender repeats FIGS after a space so fldigi shows "599 599"; since v173 RS and VITERBI no longer
+  lose a last K, Q, V, X, 2 or ?; each fix has a `config.py` switch
 - **Debug logging** in the terminal window (maximal detail, including failures)
 - Default **1500 Hz centre frequency** for all modes (except the SS modes)
 - **ARQ connected sessions** (WinTOR, WinTOR-FEC, Rattlegram-HF-ARQ) — call sign

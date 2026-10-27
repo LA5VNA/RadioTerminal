@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 171
-APP_VERSION_DATE = "12.10.2026"
+APP_VERSION = 173
+APP_VERSION_DATE = "27.10.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
@@ -10428,7 +10428,8 @@ class RadioTerminalGui:
                     print(f"[RTTY RX Error] {e}")
                 continue
 
-            if txt:
+            # RTTY_SHOW_LINE_BREAKS: a text that already ends with its line break gets no second one
+            if txt and not (getattr(modem, "show_line_breaks", False) and txt.endswith("\n")):
                 self._rxview.emit("\n")
 
     def _schedule_rtty_sync_clear(self) -> None:

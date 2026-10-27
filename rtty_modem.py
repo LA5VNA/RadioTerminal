@@ -145,6 +145,9 @@ class RTTYModem:
         self.am_depth_dual: float = float(getattr(cfg, "RTTY_AM_DEPTH_DUAL", 0.25))
         self.tx_preamble_s: float = float(getattr(cfg, "RTTY_TX_PREAMBLE_S", 1.2))
         self.tx_postamble_s: float = float(getattr(cfg, "RTTY_TX_POSTAMBLE_S", 0.4))
+        # FIGS again after a space in figures, for unshift-on-space receivers (fldigi); VITERBI has its own switch
+        self.tx_figs_after_space: bool = bool(getattr(cfg, "RTTY_TX_FIGS_AFTER_SPACE", False))
+        self.tx_figs_after_space_viterbi: bool = bool(getattr(cfg, "RTTY_TX_FIGS_AFTER_SPACE_VITERBI", False))
 
         # RX state machine
         self.lock_valid_needed: int = int(getattr(cfg, "RTTY_LOCK_VALID_NEEDED", 3))
@@ -234,6 +237,22 @@ class RTTYModem:
         self._progress_callback: Optional[Callable] = None
         self._progress_lock = threading.Lock()
 
+        # one_rec (b): a received LF is shown as a line break, CR is dropped
+        self.show_line_breaks: bool = bool(getattr(cfg, "RTTY_SHOW_LINE_BREAKS", True))
+        # a CR with no LF after it (LF lost in noise) is shown as a space
+        self.lone_cr_as_space: bool = bool(getattr(cfg, "RTTY_LONE_CR_AS_SPACE", True))
+        # FEC text only when the FEC proved itself: confirmed-block cover and FEC/FSK length limits
+        self.fec_proven_only: bool = bool(getattr(cfg, "RTTY_FEC_PROVEN_ONLY", True))
+        self.fec_proven_cover: float = float(getattr(cfg, "RTTY_FEC_PROVEN_COVER", 0.0))
+        self.fec_proven_len: float = float(getattr(cfg, "RTTY_FEC_PROVEN_LEN", 0.2))
+        # VITERBI: a trusted figure the ghost fix made LTRS is kept when a real LTRS follows it in the FEC text
+        self.viterbi_keep_figure: bool = bool(getattr(cfg, "RTTY_VITERBI_KEEP_FIGURE", True))
+        # RS: where the ghost fix changed a code the RS output stands, not the FSK code
+        self.rs_ghost_to_fec: bool = bool(getattr(cfg, "RTTY_RS_GHOST_TO_FEC", True))
+        # VITERBI: the same, the Viterbi output stands where the ghost fix changed a code
+        self.viterbi_ghost_to_fec: bool = bool(getattr(cfg, "RTTY_VITERBI_GHOST_TO_FEC", True))
+        self._ghost_made: set = set()
+
         self._sq_floor = None
         self._sq_steps = 0
         self._reset()
@@ -251,11 +270,13 @@ class RTTYModem:
         self._rx_fsk_conf: List[float] = []
         self._fsk_output_string = ""
         self._fsk_emitted_len = 0
+        self._fsk_loud_len = 0
         self._current_mode = 'LTRS'
         self._invalid_run = 0
         self._no_char_steps = 0
         self._samples_to_skip = 0
         self._ref_amp_history: List[float] = []
+        self._cr_waiting = False     # a CR is waiting for the next character (lone_cr_as_space)
         self._noise_e_mark: List[float] = []
         self._noise_e_space: List[float] = []
         self._noise_floor = None
@@ -460,7 +481,7 @@ class RTTYModem:
 
     def modulate(self, text: str, fec_type: str = "") -> np.ndarray:
         """Generate RTTY audio signal from text."""
-        baudot_payload = self.proto.text_to_baudot(text)
+        baudot_payload = self._tx_payload(text)
 
         tx_fsk_chars: List[int] = []
         tx_am_bits: List[int] = []
@@ -540,6 +561,35 @@ class RTTYModem:
                   f"audio={len(audio_signal)} samples ({len(audio_signal)/self.sample_rate:.1f}s), "
                   f"M:{self._tx_mark_freq:.0f}/S:{self._tx_space_freq:.0f} Hz, vol={self.tx_volume}")
         return audio_signal.astype(np.float32)
+
+    def _tx_payload(self, text: str) -> List[int]:
+        """proto.text_to_baudot, with FIGS again before a figure that follows a space in figures
+        (unshift-on-space receivers fall back to letters on a space), as data inside the FEC blocks.
+        Off for VITERBI unless RTTY_TX_FIGS_AFTER_SPACE_VITERBI: more character errors there on the channel bench
+        (analysis_ny/s2v, 25.10.2026)."""
+        payload = self.proto.text_to_baudot(text)
+        if not self.tx_figs_after_space or (self.fec_mode == "VITERBI" and not self.tx_figs_after_space_viterbi):
+            return payload
+        # drop the block padding (shift codes after the final LF that text_to_baudot always adds); padded again below
+        while payload and payload[-1] in (LTRS_SHIFT, FIGS_SHIFT):
+            payload.pop()
+        out: List[int] = []
+        mode, after_space = 'LTRS', False
+        for c in payload:
+            if c == LTRS_SHIFT:
+                mode, after_space = 'LTRS', False
+            elif c == FIGS_SHIFT:
+                mode, after_space = 'FIGS', False
+            elif c == 0x04:                                   # space
+                after_space = True
+            elif c not in (0x08, 0x02):                       # CR / LF keep an unshift-on-space receiver's state
+                if after_space and mode == 'FIGS':
+                    out.append(FIGS_SHIFT)
+                after_space = False
+            out.append(c)
+        while len(out) % self._data_chars != 0:
+            out.append(LTRS_SHIFT if mode == 'LTRS' else FIGS_SHIFT)
+        return out
 
     def _encode_dual_am(self, chunk4: List[int]) -> List[int]:
         data = [int(b) & 0xFF for b in chunk4[:4]]
@@ -683,8 +733,7 @@ class RTTYModem:
                             self._rx_fsk_conf.append(fc)
                             self._char_count_since_lock += 1
                             ch, self._current_mode = self.proto.decode_char(c, self._current_mode)
-                            if ch and ch not in ('\r', '\n'):
-                                self._fsk_output_string += ch
+                            self._add_shown(ch)
                         self._scratchpad = []
                 else:
                     self._rx_fsk_chars.append(char_bits)
@@ -697,8 +746,7 @@ class RTTYModem:
                                   f"fsk_conf={avg_fsk_conf:.3f} "
                                   f"fsk_string_len={len(self._fsk_output_string)}")
                     ch, self._current_mode = self.proto.decode_char(char_bits, self._current_mode)
-                    if ch and ch not in ('\r', '\n'):
-                        self._fsk_output_string += ch
+                    self._add_shown(ch, sq_ok)
                     self._fec_ind_update()
                     self._emit_sync(True, avg_fsk_conf)
 
@@ -730,8 +778,7 @@ class RTTYModem:
                         self._rx_fsk_conf.append(avg_fsk_conf)
                         self._char_count_since_lock += 1
                         ch, self._current_mode = self.proto.decode_char(char_bits, self._current_mode)
-                        if ch and ch not in ('\r', '\n'):
-                            self._fsk_output_string += ch
+                        self._add_shown(ch, sq_ok)
                         self._invalid_run = 0
 
                         if self._dot_every > 0 and self._char_count_since_lock % self._dot_every == 0:
@@ -777,6 +824,25 @@ class RTTYModem:
                             self._ul_gap = 0
 
         return result_text or ""
+
+    def _add_shown(self, ch: str, loud: bool = True) -> None:
+        """Add a decoded character to the shown text. CR / LF never reach the FEC
+        path (it reads _rx_fsk_chars); with show_line_breaks LF is a line break and
+        CR is dropped, as on a plain RTTY terminal, none at the start of the text.
+        loud: the character's start bit passed the squelch."""
+        if ch in ('\r', '\n'):
+            if ch == '\n' and self.show_line_breaks and self._fsk_output_string:
+                self._fsk_output_string += '\n'
+        elif ch:
+            # the CR before this character had no LF after it - show it as a space
+            if (self.lone_cr_as_space and self._cr_waiting and self._fsk_output_string
+                    and not self._fsk_output_string[-1].isspace() and not ch.isspace()):
+                self._fsk_output_string += ' '
+            self._fsk_output_string += ch
+        if ch:
+            self._cr_waiting = ch == '\r'
+        if loud:
+            self._fsk_loud_len = len(self._fsk_output_string)
 
     # --------------------------------------------------------------- v138 acquisition gates
     def _sq_track(self, level: float) -> None:
@@ -1177,7 +1243,16 @@ class RTTYModem:
         self._log("FLUSH", f"chars={len(self._rx_fsk_chars)} am_bits={len(self._rx_am_bits)} "
                   f"fsk_string={len(fsk_string)} chars, fec={self.fec_mode}")
 
+        keep_fig = self.viterbi_keep_figure and self.fec_mode == "VITERBI"
+        ghost_to_fec = self.rs_ghost_to_fec or self.viterbi_ghost_to_fec
+        before = list(self._rx_fsk_chars) if keep_fig or ghost_to_fec else None
         self._ghost_padding_correction()
+        # rx indices the ghost fix changed, read by _decode_rs_blocks and _decode_viterbi_blocks
+        self._ghost_made = ({i for i, c in enumerate(before) if c != self._rx_fsk_chars[i]}
+                            if ghost_to_fec else set())
+        # Trusted characters the ghost fix turned into LTRS (the '1' in 'LA1YYY' between LTRS pads)
+        ghost = ({i: c for i, c in enumerate(before) if c != LTRS_SHIFT and self._rx_fsk_chars[i] == LTRS_SHIFT
+                  and self._rx_fsk_conf[i] >= self.fec_fsk_trust_conf} if keep_fig else {})
 
         decoded_text = ""
         if len(self._rx_fsk_chars) >= self._chars_per_block:
@@ -1194,8 +1269,28 @@ class RTTYModem:
         had_real = (reason == "invalid_run" and bool(decoded_text)
                     and len(self._rx_fsk_chars) >= self.lockout_min_chars)
 
+        # The FEC text replaces the FSK text only when its confirmed blocks cover enough of the message and it
+        # is not much shorter than the FSK text: in fading one false block (all-LTRS pad, the AM bits read as
+        # all ones) replaced good text with a few characters of garbage (bench pchk, 21.10.2026)
+        if decoded_text and self.fec_proven_only:
+            fsk_text = (fsk_string[:self._fsk_loud_len] if self.show_line_breaks else fsk_string).strip()
+            cover = self._fec_n_conf * self._chars_per_block / max(1, len(self._rx_fsk_chars))
+            if cover < self.fec_proven_cover or len(decoded_text) < self.fec_proven_len * len(fsk_text):
+                self._log("FEC", f"FEC text not proven (confirmed blocks {self._fec_n_conf}, cover {cover:.2f}, "
+                                 f"{len(decoded_text)} vs {len(fsk_text)} FSK chars): FSK text kept")
+                decoded_text = ""
+
+        # Only after the proven-only test kept the FEC text; the decode is not re-run (no new block split)
+        if decoded_text and ghost:
+            decoded_text = self._keep_figures_before_ltrs(ghost) or decoded_text
+
         if not decoded_text:
-            decoded_text = fsk_string
+            # show_line_breaks: drop the characters read after the carrier fell below
+            # the squelch (bench 19.10.2026: a FIGS '.' read as the carrier stopped)
+            decoded_text = fsk_string[:self._fsk_loud_len] if self.show_line_breaks else fsk_string
+            if len(decoded_text) < len(fsk_string):
+                self._log("FEC", f"dropped {len(fsk_string) - len(decoded_text)} chars read below "
+                                 f"the squelch at the end: {fsk_string[len(decoded_text):]!r}")
             self._log("FEC", f"FEC empty, using FSK fallback: {len(decoded_text)} chars")
 
         if decoded_text:
@@ -1216,9 +1311,11 @@ class RTTYModem:
         self._rx_fsk_conf = []
         self._fsk_output_string = ""
         self._fsk_emitted_len = 0
+        self._fsk_loud_len = 0
         self._current_mode = 'LTRS'
         self._invalid_run = 0
         self._ref_amp_history.clear()
+        self._cr_waiting = False
         self._dots_count = 0
         self._char_count_since_lock = 0
         self._fec_ind_reset()
@@ -1234,6 +1331,29 @@ class RTTYModem:
         self._noise_profiling = True
 
         return decoded_text
+
+    def _keep_figures_before_ltrs(self, ghost) -> str:
+        """A trusted character the ghost fix made LTRS gets its code back in the FEC text, but only when the
+        next FEC code is a real LTRS (not one the ghost fix made). Without that LTRS (lost in a slip) the kept
+        figure left FIGS on and the following letters were shown as figures (bench v2dec, 22.10.2026).
+        Returns the new text, or "" when nothing is kept."""
+        cpb, dc, n = self._chars_per_block, self._data_chars, len(self._rx_fsk_chars)
+        codes, src = list(self._fec_codes), []
+        for s, e in self._fec_parts:         # rx index of every decoded code, as _fec_decode_blocks built them
+            full = s + (e - s) // cpb * cpb
+            src += [b + j for b in range(s, full, cpb) for j in range(dc)]
+            if e < n:
+                src += list(range(full, min(full + dc, e)))
+        if len(src) != len(codes):
+            return ""
+        kept = [k for k in range(len(codes) - 1) if src[k] in ghost and codes[k] == LTRS_SHIFT
+                and codes[k + 1] == LTRS_SHIFT and src[k + 1] not in ghost]
+        for k in kept:
+            codes[k] = ghost[src[k]]
+        if not kept:
+            return ""
+        self._log("FEC", f"kept {len(kept)} trusted characters before LTRS at rx {[src[k] for k in kept]}")
+        return self.proto.baudot_to_string(codes).strip()
 
     def _ghost_padding_correction(self):
         """Post-decode ghost correction for padding runs."""
@@ -1276,6 +1396,7 @@ class RTTYModem:
         # and VITERBI (every parity bit reads 0 and still "decodes"): a VITERBI receiver
         # kept 3 of 13 characters of a real plain-RTTY recording, and DUAL replaced exact text with garbage.
         conf = [bi for bi in range(len(rx_chars) - (cpb - 1)) if self._fec_block_confirms(bi)]
+        self._fec_n_conf = len(conf)     # read by the proven-only test in _flush_decode
         best_offset = 0
         best_score = -1
         best_key = (-1, -1)
@@ -1330,9 +1451,9 @@ class RTTYModem:
             if self.fec_mode == "DUAL":
                 all_decoded += self._decode_dual_blocks(*part)
             elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-                all_decoded += self._decode_viterbi_blocks(*part)
+                all_decoded += self._decode_viterbi_blocks(*part, s)
             else:
-                all_decoded += self._decode_rs_blocks(*part)
+                all_decoded += self._decode_rs_blocks(*part, s)
             # The characters after a part's last whole block (the block with the
             # slip) are kept as received, as a failed block is, so a shift code
             # among them still sets LTRS/FIGS for the next part.
@@ -1340,6 +1461,7 @@ class RTTYModem:
                 full = s + (e - s) // cpb * cpb
                 all_decoded += rx_chars[full:min(full + dc, e)]
 
+        self._fec_parts, self._fec_codes = parts, all_decoded    # read by _keep_figures_before_ltrs
         return self.proto.baudot_to_string(all_decoded).strip()
 
     def _rs_probe_at_offset(self, off, rx_chars, rx_am, rx_am_c, rx_fsk_c) -> int:
@@ -1464,7 +1586,7 @@ class RTTYModem:
 
         return all_decoded
 
-    def _decode_viterbi_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c=None) -> List[int]:
+    def _decode_viterbi_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c=None, start=0) -> List[int]:
         cpb = self._chars_per_block
         dc = self._data_chars
         all_decoded: List[int] = []
@@ -1493,9 +1615,12 @@ class RTTYModem:
             decoded = self._viterbi_codec.decode(coded_bytes, conf=am_byte_confs)
             if decoded and len(decoded) >= dc:
                 fsk_cs = list(rx_fsk_c[i:i + dc]) if rx_fsk_c else []
-                all_decoded.extend(
-                    self._keep_trusted_fsk([d & 0x1F for d in decoded[:dc]],
-                                           payload[:dc], fsk_cs))
+                vit = [d & 0x1F for d in decoded[:dc]]
+                kept = self._keep_trusted_fsk(vit, payload[:dc], fsk_cs)
+                # As in _decode_rs_blocks: a code the ghost fix made is no FSK reading, the Viterbi output stands
+                # (a last K/Q/V/X or 2/? was lost, bench gh, 27.10.2026)
+                all_decoded.extend(d if self.viterbi_ghost_to_fec and start + i + j in self._ghost_made else k
+                                   for j, (d, k) in enumerate(zip(vit, kept)))
             else:
                 all_decoded.extend(payload[:dc])
 
@@ -1523,7 +1648,7 @@ class RTTYModem:
                 out.append(d)
         return out
 
-    def _decode_rs_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c) -> List[int]:
+    def _decode_rs_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c, start=0) -> List[int]:
         all_decoded: List[int] = []
 
         for i in range(0, len(rx_chars) - 6, 7):
@@ -1559,7 +1684,11 @@ class RTTYModem:
             rs_block = list(payload) + p_bytes
             decoded = self._rs_codec.decode_block(rs_block, erase_pos=erase_pos)
             if decoded:
-                all_decoded.extend(self._keep_trusted_fsk(decoded, payload, fsk_cs))
+                kept = self._keep_trusted_fsk(decoded, payload, fsk_cs)
+                # A code the ghost fix made is no FSK reading: the RS output stands there. Else a last K/Q/V/X or
+                # 2/? before the LF and pad codes became the shift code and was lost (bench s2rs, 27.10.2026)
+                all_decoded.extend(d if self.rs_ghost_to_fec and start + i + j in self._ghost_made else k
+                                   for j, (d, k) in enumerate(zip(decoded, kept)))
             else:
                 # Keep what the FSK channel gave us, the way the VITERBI path does.
                 # RS failing means the PARITY could not confirm the block, not that the

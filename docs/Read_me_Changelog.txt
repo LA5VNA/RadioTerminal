@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v171
- Date    : 12.10.2026
+ Version : v173
+ Date    : 27.10.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -33,6 +33,27 @@
                   Strate (DF4KV).
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
+================================================================================
+ v173 (27.10.2026)   - RTTY fixes (v173 includes v172 of 25.10.2026, which
+                       was not released on its own). Each fix has its own
+                       config.py switch; all are on by default.
+                       * A received line break is shown as a line break,
+                         so the lines of a message no longer run together;
+                         a CR whose LF was lost is shown as a space.
+                         Characters read after the carrier fell below the
+                         squelch at the end are dropped.
+                       * With FEC, the FEC text replaces the plain text at
+                         the end of a message only when it is long enough;
+                         one false block in fading no longer replaces good
+                         text with garbage.
+                       * VITERBI keeps a figure (the "1" in a call sign)
+                         that was wrongly turned into a letter shift.
+                       * RS and VITERBI no longer lose the last character
+                         of a message that ends in K, Q, V, X, 2 or ?.
+                       * The sender repeats FIGS before a figure that
+                         follows a space, so receivers that unshift on
+                         space (fldigi) show "599 599", not "599 TOO". Not
+                         for VITERBI.
 ================================================================================
  v171 (12.10.2026)   - Olivia: the receiver no longer drops a block when the
                        PC stalls for a few seconds in the middle of a

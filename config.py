@@ -1448,6 +1448,11 @@ RTTY_AM_DEPTH_DUAL = 0.25
 RTTY_TX_VOLUME = 0.8
 RTTY_TX_PREAMBLE_S = 1.2
 RTTY_TX_POSTAMBLE_S = 0.4
+# TX only: FIGS again before a figure that follows a space in figures, so receivers with "unshift on space"
+# (fldigi) show '599 599', not '599 TOO'. VITERBI keeps today's payload unless RTTY_TX_FIGS_AFTER_SPACE_VITERBI
+# (more character errors with VITERBI on the channel bench, seeds 11-30, 25.10.2026)
+RTTY_TX_FIGS_AFTER_SPACE = True
+RTTY_TX_FIGS_AFTER_SPACE_VITERBI = False
 # v164: RTTY gets the FHSS v136 receive queue - 600 blocks of 20 ms (12 s at
 # 44.1 kHz) instead of the hard-coded queue.Queue(maxsize=200) (4 s) with a
 # silent drop; the callback now counts and logs every dropped block.
@@ -1497,6 +1502,27 @@ RTTY_SQUELCH_DB = 9.0
 RTTY_SQUELCH_RISE_DB_S = 3.0
 RTTY_LOCK_MIN_CONF = 0.90
 RTTY_LOCK_CONTIG_TOL_BITS = 0.35
+# RX only: show a received LF as a line break, drop CR (FEC path unchanged)
+RTTY_SHOW_LINE_BREAKS = True
+# RX only, with line breaks on: a CR whose LF was lost is shown as a space, so two lines do not run together
+RTTY_LONE_CR_AS_SPACE = True
+# RX only, FEC: the FEC text replaces the FSK text at the message end only when the confirmed blocks x block length
+# cover at least RTTY_FEC_PROVEN_COVER of the characters read, and the FEC text is at least RTTY_FEC_PROVEN_LEN x
+# the FSK text; otherwise the FSK text stands (limits chosen on the channel bench, 21.10.2026)
+RTTY_FEC_PROVEN_ONLY = True
+RTTY_FEC_PROVEN_COVER = 0.0
+RTTY_FEC_PROVEN_LEN = 0.2
+# RX only, VITERBI: after the test above kept the FEC text, a character read with FSK confidence >=
+# RTTY_FEC_FSK_TRUST_CONF that the ghost fix turned into LTRS keeps its code when the next FEC code is a real LTRS
+# (the '1' in a call sign between LTRS pads; channel bench 22.10.2026)
+RTTY_VITERBI_KEEP_FIGURE = True
+# RX only, RS: where the ghost fix turned a character into a shift code, the RS decoder's code stands instead of the
+# FSK code, so a last K/Q/V/X or 2/? before the LF and pad codes is not lost (with and without S2; bench s2rs,
+# 27.10.2026)
+RTTY_RS_GHOST_TO_FEC = True
+# RX only, VITERBI: the same for the Viterbi decoder's code (bench gh, 27.10.2026). DUAL needs no switch: it does
+# not put FSK codes back over its RS output
+RTTY_VITERBI_GHOST_TO_FEC = True
 
 # Waterfall
 WATERFALL_CHUNK_SIZE = 2048
