@@ -566,7 +566,7 @@ class RTTYModem:
         """proto.text_to_baudot, with FIGS again before a figure that follows a space in figures
         (unshift-on-space receivers fall back to letters on a space), as data inside the FEC blocks.
         Off for VITERBI unless RTTY_TX_FIGS_AFTER_SPACE_VITERBI: more character errors there on the channel bench
-        (analysis_ny/s2v, 25.10.2026)."""
+        (bench logs, 25.10.2026)."""
         payload = self.proto.text_to_baudot(text)
         if not self.tx_figs_after_space or (self.fec_mode == "VITERBI" and not self.tx_figs_after_space_viterbi):
             return payload

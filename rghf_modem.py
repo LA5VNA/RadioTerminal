@@ -1745,7 +1745,7 @@ class RGHFDecoder:
         than the symbol median is de-weighted, and one whose amplitude is
         implausible is erased outright.
 
-        ponytail: median-based heuristic, no channel model.  Upgrade path is a
+        shortcut: median-based heuristic, no channel model.  Upgrade path is a
         real per-subcarrier SNR estimate once pilot subcarriers exist (that is
         step B of the HF work, which also changes the frame geometry).
         """

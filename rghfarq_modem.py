@@ -836,7 +836,7 @@ class RGHFARQModem:
         self._t_retransmit_s = max(self._t_floor_s * _T_RETX_MARGIN, self._t_floor_s)
         self._rtt_ema_s = 0.0
 
-        # ponytail: empty keepalive cycles are spaced by this gap instead of
+        # shortcut: empty keepalive cycles are spaced by this gap instead of
         # running the strict cycle flat out.  A 85-byte burst is 1.26 s, so an
         # idle link would otherwise key the radio roughly half the time for no
         # traffic.  Raise it for quieter idling, lower it for a link that

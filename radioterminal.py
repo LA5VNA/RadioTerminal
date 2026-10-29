@@ -1041,7 +1041,7 @@ class RadioTerminalGui:
         block_s = frames / float(sample_rate or 48000)
         if prev and block_s > 0.0:
             gap = now - prev
-            # ponytail: gaps above AUDIO_CB_GAP_MAX_S are read as a closed and
+            # shortcut: gaps above AUDIO_CB_GAP_MAX_S are read as a closed and
             # reopened stream, not a stall, and stay silent.  Stopping a mode
             # and starting it again in the same session leaves a stale clock
             # behind on every tag, and there is no single place a stream is
@@ -1085,7 +1085,7 @@ class RadioTerminalGui:
         """Forget the last callback time - the stream was closed on purpose.
 
         CSS closes its input stream for the whole transmission
-        (_pause_css_rx_stream_for_tx, VB-Cable contention), so without this
+        (_pause_css_rx_stream_for_tx, virtual audio cable contention), so without this
         every transmission logs a gap the length of itself.  Measured on a
         live run: 37 s, 62 s and 383 s, each matching a
         STREAM PLAY to the second, none of them a stall.  The overflow count
@@ -7388,7 +7388,7 @@ class RadioTerminalGui:
                 self._rxview.emit(txt, replace="preview_final")
 
     def _pause_css_rx_stream_for_tx(self) -> bool:
-        """Temporarily stop local CSS RX stream during TX to avoid VB-Cable multi-client contention."""
+        """Temporarily stop local CSS RX stream during TX to avoid virtual audio cable multi-client contention."""
         if not getattr(self, "CSS_running", False):
             return False
         if getattr(self, "CSS_audio_stream", None) is None:

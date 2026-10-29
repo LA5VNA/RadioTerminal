@@ -39,9 +39,5 @@ rx_capture_*.wav
 Thumbs.db
 desktop.ini
 
-# AI assistant settings
-.claude/
-CLAUDE.md
-
 # Maintainer test suite (kept local, not part of the public repo)
 tests/

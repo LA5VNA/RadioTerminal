@@ -28,7 +28,7 @@ except ImportError:
 # (PTT already released) and the next __init__ for the same port and baud
 # takes it back without the waits.  Only one handle is parked: a different
 # port closes the parked one, so no port is held that the operator left.
-# ponytail: process-wide single slot; on_closing need not empty it - the OS
+# shortcut: process-wide single slot; on_closing need not empty it - the OS
 # closes the handle with the process.
 _PARKED = {}
 

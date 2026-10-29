@@ -43,7 +43,7 @@ elsewhere - the same clock in both processes - so the station's
 _audio_cb_health measures the CAPTURE gaps, not the station's own lateness.
 
 Commands, station -> child (stdin, text lines):
-    P  pause: close the device (the station transmits; VB-Cable and half-
+    P  pause: close the device (the station transmits; virtual audio cable and half-
        duplex codecs want the input released), the process stays up
     R  resume: reopen the device, then send the "stream open" record
     C <samplerate> <blocksize> <latency>  reconfigure (v158): close the
@@ -92,7 +92,7 @@ except Exception:  # the guard test runs --synthetic without a sound card
     sd = None
 
 HEADER = struct.Struct("<dII")
-# ponytail: fixed buffer depth.  The station is late by tenths of a second
+# shortcut: fixed buffer depth.  The station is late by tenths of a second
 # per decode step, never by half a minute; make it a config knob if a run
 # ever logs "station not reading".
 MAX_BUFFER_S = 30.0

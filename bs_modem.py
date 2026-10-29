@@ -81,7 +81,7 @@ from bs_sync import BsSyncSystem, get_bs_sync_system
 # Audio-engine insertion fault model
 # ------------------------------------------------------------------
 
-# ponytail: Windows audio engine period at 48 kHz - the measured insertions
+# shortcut: Windows audio engine period at 48 kHz - the measured insertions
 # are one or two ~10.4-10.6 ms runs of exact-zero samples (~500 smp).  Used
 # only as a PRIOR (candidate tie-break, minimum evidence size); the actual
 # jump size always comes from the measured run, so a machine with a

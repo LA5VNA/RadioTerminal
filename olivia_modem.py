@@ -2064,7 +2064,7 @@ class OliviaModem:
                 # 2 symbols early passes at 0.72 >= 0.66; 16/1000 POLAR 0.85 >= 0.80).
                 # So an imperfect pre-lock window is only taken once the next
                 # _PRELOCK_LOOKAHEAD windows have been decoded and none re-encodes better.
-                # ponytail: lookahead 2 = the largest early start measured (step 10b).
+                # shortcut: lookahead 2 = the largest early start measured (step 10b).
                 if (not self._synced) and reenc_ratio < 1.0:
                     if len(self.rx_sym_queue) < spb + self._PRELOCK_LOOKAHEAD:
                         self._prelock_lookahead_wait = True
