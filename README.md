@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v173 (27.10.2026)
+**Version:** v175 (07.11.2026)
 
 ---
 
@@ -82,6 +82,8 @@ invite a decode fldigi cannot complete.
   as sent, the FEC text replaces the plain text only when the FEC proved itself, and the
   sender repeats FIGS after a space so fldigi shows "599 599"; since v173 RS and VITERBI no longer
   lose a last K, Q, V, X, 2 or ?; each fix has a `config.py` switch
+- **RTTY sends where you click in the waterfall** (v174), as Olivia does: an RSID only
+  moves the receiver, and with Lock TX on RTTY sends at 1500 Hz
 - **Debug logging** in the terminal window (maximal detail, including failures)
 - Default **1500 Hz centre frequency** for all modes (except the SS modes)
 - **ARQ connected sessions** (WinTOR, WinTOR-FEC, Rattlegram-HF-ARQ) — call sign

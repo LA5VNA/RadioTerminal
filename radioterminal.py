@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 173
-APP_VERSION_DATE = "27.10.2026"
+APP_VERSION = 175
+APP_VERSION_DATE = "07.11.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
@@ -10139,6 +10139,7 @@ class RadioTerminalGui:
                 except (ValueError, IOError):
                     pass
             self.RTTY_modem.set_center_freq(initial_freq)
+            self._rtty_tx_center = initial_freq
 
             self._cancel_rtty_sync_clear_job()
             self._rtty_sync_clear_token += 1
@@ -13865,6 +13866,13 @@ class RadioTerminalGui:
                         if paused_rx_stream:
                             time.sleep(0.12)
                     self.RTTY_transmitting = True
+                    # TX centre = the operator's waterfall click (update_modem_freq), 1500 Hz while Lock TX is on;
+                    # the mark/space shift stays the modem's own.
+                    _c = 1500.0 if self.tx_freq_locked else getattr(self, '_rtty_tx_center', None)
+                    if _c is not None:
+                        _half = (self.RTTY_modem._tx_mark_freq - self.RTTY_modem._tx_space_freq) / 2.0
+                        self.RTTY_modem._tx_mark_freq = _c + _half
+                        self.RTTY_modem._tx_space_freq = _c - _half
                     audio = self.RTTY_modem.modulate(payload)
                     audio = self._apply_signal_polarity_to_tx(audio)
                     rtty_sr = float(getattr(config, "RTTY_SAMPLE_RATE", 44100))
@@ -15570,6 +15578,9 @@ class RadioTerminalGui:
                     self.RTTY_modem.set_rx_freq(center_freq)
                 else:
                     self.RTTY_modem.set_center_freq(center_freq)
+                if not rsid_retune:
+                    # Waterfall click / reset: do_send_rtty sends here (as Olivia); an RSID retune moves RX only.
+                    self._rtty_tx_center = center_freq
             except Exception as e:
                 print(f"[ERROR] Could not update RTTY frequency: {e}")
 

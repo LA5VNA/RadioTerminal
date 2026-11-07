@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v173
- Date    : 27.10.2026
+ Version : v175
+ Date    : 07.11.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -33,6 +33,24 @@
                   Strate (DF4KV).
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
+================================================================================
+ v175 (07.11.2026)   - RTTY sends where you click in the waterfall, as Olivia
+                       does (v175 includes v174 of 05.11.2026, which was not
+                       released on its own).
+                       * A click, and the waterfall's reset to 1500 Hz, now
+                         moves the transmitter too: the tones are the click
+                         +/- half the shift. The 170 Hz shift is unchanged.
+                       * An RSID only moves the receiver; the transmitter
+                         stays on the last click.
+                       * With Lock TX on, RTTY sends at 1500 Hz; the receiver
+                         still follows the click.
+                       * Known limits: starting RTTY again after an RSID,
+                         before the next click, sends at the RSID frequency.
+                         An RSID detected above 3000 Hz can move the
+                         transmitter to 3000 Hz.
+                       * Technical Description, RTTY section: shorter, and
+                         corrected: TX repeats FIGS after a space, but not
+                         for VITERBI.
 ================================================================================
  v173 (27.10.2026)   - RTTY fixes (v173 includes v172 of 25.10.2026, which
                        was not released on its own). Each fix has its own
