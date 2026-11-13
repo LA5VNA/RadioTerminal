@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import math
 import random
-from typing import Any, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 from fec_api import load_fec_handler, safe_decode_symbols
 

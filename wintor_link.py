@@ -44,8 +44,8 @@ from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass, field
-from typing import Callable, List, Optional, Tuple
+from dataclasses import dataclass
+from typing import Callable, List, Optional
 
 import numpy as np
 
@@ -766,7 +766,7 @@ def _self_check() -> None:
     from wintor_phy_v2 import WinTORPhyV2
 
     cm2 = WinTORCodec(mycall="LA1XXX")
-    cs2 = WinTORCodec(mycall="LA1BBB")
+    WinTORCodec(mycall="LA1BBB")
     cfg2 = WinTORPhyConfig(sample_rate=sr, harq_enabled=True)
     phy_m2 = WinTORPhyV2(cm2, cfg2)
 

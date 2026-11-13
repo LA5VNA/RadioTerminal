@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 175
-APP_VERSION_DATE = "07.11.2026"
+APP_VERSION = 176
+APP_VERSION_DATE = "13.11.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
@@ -234,7 +234,6 @@ except ImportError:
     sys.exit(1)
 
 import wave
-import struct
 
 try:
     import serial
@@ -272,7 +271,6 @@ from rt_polarity import PolarityController
 from rt_config_defaults import _build_fhss8_config, _ensure_runtime_config_defaults, _set_mode_centres
 from rt_menu import build_system_menu_items
 from rt_modes import is_known_mode, card_for
-from rt_rxtext import should_emit_dot, DEFAULT_DOT_PERIOD
 import rt_rxview
 import rt_txplay
 import rt_capture
@@ -5469,7 +5467,7 @@ class RadioTerminalGui:
             except Exception:
                 pass
 
-        current_fec = self.shared_fec_var.get() if hasattr(self, 'shared_fec_var') else None
+        self.shared_fec_var.get() if hasattr(self, 'shared_fec_var') else None
         self._sync_ui_update_in_progress = True
         try:
     
@@ -7308,7 +7306,6 @@ class RadioTerminalGui:
 
     def CSS_rx_worker(self):
         """RX worker thread for CSS/HFCSS."""
-        import re
 
         while self.CSS_running:
             # All queue-driven workers: while the RSID handler
@@ -7766,7 +7763,6 @@ class RadioTerminalGui:
 
     def FHSS_rx_worker(self):
         """RX worker thread for FHSS."""
-        import re
 
         while self.FHSS_running:
             # All queue-driven workers: while the RSID handler
@@ -8434,7 +8430,6 @@ class RadioTerminalGui:
 
     def IFKP_rx_worker(self):
         """RX worker thread for IFKP+."""
-        import re
 
         # Live per-block cost meter.  A failed live test measured this
         # worker consuming ~0.18x
@@ -8880,7 +8875,6 @@ class RadioTerminalGui:
 
     def BS_rx_worker(self):
         """RX worker thread for BitSchreiber."""
-        import re
 
         while self.BS_running:
             # All queue-driven workers: while the RSID handler
@@ -9221,7 +9215,6 @@ class RadioTerminalGui:
 
     def RATTLEGRAM_rx_worker(self):
         """RX worker thread for Rattlegram."""
-        import re
 
         while self.RATTLEGRAM_running:
             try:
@@ -9507,7 +9500,6 @@ class RadioTerminalGui:
 
     def RGHF_rx_worker(self):
         """RX worker thread for Rattlegram-HF."""
-        import re
 
         while self.RGHF_running:
             try:
@@ -12480,34 +12472,46 @@ class RadioTerminalGui:
                                     time.sleep(settle_s)
                         self.FHSS_transmitting = True
                         fhss_sr = float(getattr(self.FHSS_modem, "sample_rate", getattr(config, "FHSS_SAMPLE_RATE", 48000)))
-                        audio = self.FHSS_modem.modulate(id_text, fec_type="RS")
+                        tx_freq = getattr(self.FHSS_modem, "_tx_freq", None)
+                        if tx_freq is None:
+                            tx_freq = float(getattr(self.FHSS_modem, "center_freq", 1500.0))
+                        try:
+                            tx_volume = float(getattr(config, "FHSS_TX_VOLUME", getattr(config, "TX_VOLUME", 0.2)))
+                        except Exception:
+                            tx_volume = 0.2
+                        audio = self._generate_cw_audio(payload, fhss_sr, float(tx_freq), tx_volume)
+                        if audio.size == 0:
+                            return
                         audio = self._apply_signal_polarity_to_tx(audio)
+
                         try:
                             ptt_lead_ms = int(self.ptt_lead_var.get())
                         except (ValueError, AttributeError):
-                            pass
+                            ptt_lead_ms = 200
                         try:
                             ptt_tail_ms = int(self.ptt_tail_var.get())
                         except (ValueError, AttributeError):
-                            pass
+                            ptt_tail_ms = 200
+
                         if self._ptt_enabled():
                             self._set_ptt(True)
-                            if self.cat and getattr(self.cat, 'enabled', False):
+                            if self.cat and getattr(self.cat, "enabled", False):
                                 time.sleep(0.2)
                             time.sleep(ptt_lead_ms / 1000.0)
+                            time.sleep(config.TX_VIS_TONE_DURATION_S + config.TX_VIS_SILENCE_AFTER_S)
+
                         self._wav_record_tx_audio(audio)
                         self._stream_play_audio(audio, fhss_sr, self.get_selected_out_device())
-                        if self._ptt_enabled():
-                            time.sleep(ptt_tail_ms / 1000.0)
-                            self._set_ptt(False)
+                        self.status_var.set("ID sent")
                     except Exception as e:
-                        print(f"[FHSS ID TX Error] {e}")
+                        self.root.after(0, lambda msg=str(e): messagebox.showerror("Error", f"Could not send ID: {msg}"))
+                    finally:
                         try:
                             if self._ptt_enabled():
+                                time.sleep(ptt_tail_ms / 1000.0)
                                 self._set_ptt(False)
                         except Exception:
                             pass
-                    finally:
                         self.FHSS_transmitting = False
                         self.FHSS_rx_mute_until = time.time() + float(config.POST_TX_RX_MUTE)
                         if self.FHSS_modem:
@@ -12535,27 +12539,47 @@ class RadioTerminalGui:
                             if paused_rx_stream:
                                 time.sleep(0.12)
                         self.VGR4FSK_transmitting = True
-                        audio = self.VGR4FSK_modem.modulate(
-                            id_payload, fec_type=self._get_active_fec_for_rsid("VGR4FSK"))
-                        audio = self._apply_signal_polarity_to_tx(audio)
                         vgr_sr = float(getattr(config, "VGR4FSK_SAMPLE_RATE", 48000))
-                        vgr_center = float(getattr(self.VGR4FSK_modem, 'center_freq', 1500.0))
-                        rsid_audio = self._get_rsid_tx_audio(vgr_sr, vgr_center)
-                        if rsid_audio is not None:
-                            rsid_audio = self._apply_signal_polarity_to_tx(rsid_audio)
+                        tx_freq = getattr(self.VGR4FSK_modem, "_tx_freq", None)
+                        if tx_freq is None:
+                            tx_freq = float(getattr(self.VGR4FSK_modem, "center_freq", 1500.0))
+                        try:
+                            tx_volume = float(getattr(config, "VGR4FSK_TX_VOLUME", getattr(config, "TX_VOLUME", 0.2)))
+                        except Exception:
+                            tx_volume = 0.2
+                        audio = self._generate_cw_audio(payload, vgr_sr, float(tx_freq), tx_volume)
+                        if audio.size == 0:
+                            return
+                        audio = self._apply_signal_polarity_to_tx(audio)
+
+                        try:
+                            ptt_lead_ms = int(self.ptt_lead_var.get())
+                        except (ValueError, AttributeError):
+                            ptt_lead_ms = 200
+                        try:
+                            ptt_tail_ms = int(self.ptt_tail_var.get())
+                        except (ValueError, AttributeError):
+                            ptt_tail_ms = 200
 
                         if self._ptt_enabled():
                             self._set_ptt(True)
-                            if self.cat and getattr(self.cat, 'enabled', False):
+                            if self.cat and getattr(self.cat, "enabled", False):
                                 time.sleep(0.2)
                             time.sleep(ptt_lead_ms / 1000.0)
-                        self._play_tx_audio(rsid_audio, audio, vgr_sr, self.get_selected_out_device(), "VGR4FSK")
-                        if self._ptt_enabled():
-                            time.sleep(ptt_tail_ms / 1000.0)
-                            self._set_ptt(False)
+                            time.sleep(config.TX_VIS_TONE_DURATION_S + config.TX_VIS_SILENCE_AFTER_S)
+
+                        self._wav_record_tx_audio(audio)
+                        self._stream_play_audio(audio, vgr_sr, self.get_selected_out_device())
+                        self.status_var.set("ID sent")
                     except Exception as e:
-                        print(f"[VGR4FSK ID TX Error] {e}")
+                        self.root.after(0, lambda msg=str(e): messagebox.showerror("Error", f"Could not send ID: {msg}"))
                     finally:
+                        try:
+                            if self._ptt_enabled():
+                                time.sleep(ptt_tail_ms / 1000.0)
+                                self._set_ptt(False)
+                        except Exception:
+                            pass
                         self.VGR4FSK_transmitting = False
                         self.VGR4FSK_rx_mute_until = time.time() + float(config.POST_TX_RX_MUTE)
                         if self.VGR4FSK_modem:
@@ -12988,7 +13012,7 @@ class RadioTerminalGui:
             # SCAMP send – transmits only the payload (new text)
             def do_send_scamp():
                 try:
-                    selected_fec = self.fec_var.get() or "golay"
+                    self.fec_var.get() or "golay"
                     
                     frames = self.modem.text_to_frames(payload, append_cr=True)
                     samples = self.modem.frames_to_audio(frames)
@@ -14430,7 +14454,6 @@ class RadioTerminalGui:
         
         # If we reach this point, something is wrong – the selected system is not running
         # This should not happen since we check above, but show a warning if it does
-        messagebox.showwarning("Warning", f"{sync_name} is not started. Start {sync_name} first.")
     
     def _mark_tx_sent(self, start_char: int, end_char: int):
         """Mark characters [start_char, end_char) in Send Text as sent (green/bold). Called from main thread."""
@@ -14560,7 +14583,7 @@ class RadioTerminalGui:
                         self.tx_progress_label.grid_remove()
                     if hasattr(self, 'tx_progress_var') and self.tx_progress_var:
                         self.tx_progress_var.set("")
-            except Exception as e:
+            except Exception:
                 # Silently ignore errors in GUI update
                 pass
         # Ensure GUI update happens on main thread
@@ -14665,7 +14688,7 @@ class RadioTerminalGui:
         for frame_idx, frame_info in enumerate(hex_history, 1):
             hex_data = frame_info.get('data', [])
             hex_mode = frame_info.get('mode', 'Unknown')
-            timestamp = frame_info.get('timestamp', 0)
+            frame_info.get('timestamp', 0)
             
             hex_lines.append(f"\n{'='*80}\n")
             hex_lines.append(f"FRAME {frame_idx} of {len(hex_history)}\n")
@@ -15340,7 +15363,7 @@ class RadioTerminalGui:
                             # Update all running modems (SCAMP, SoftARQ, Olivia, HFCSS, IFKP)
                             self.update_modem_freq(new_freq)
                             self.last_waterfall_freq = new_freq
-            except (ValueError, IOError) as e:
+            except (ValueError, IOError):
                 # File may be temporarily unavailable or contain invalid data
                 pass
         
@@ -18526,6 +18549,16 @@ def main():
                           "the GUI is built (repeatable), e.g. --config-set "
                           "BS_PIXEL_MS=10. Numeric-looking values parse as "
                           "int/float, everything else stays a string")
+    _ap.add_argument("--selftest", default=None, dest="selftest", metavar="REPORT",
+                     help="build check, no window and no radio: import every module, "
+                          "run every mode through RSID + text in memory, the link and FEC "
+                          "self-checks and CW-ID; write a report to REPORT; exit 0 only if "
+                          "all passed. Sound card, serial port and new processes are blocked")
+    _ap.add_argument("--smoke-close", type=float, default=None, dest="smoke_close",
+                     metavar="SECONDS",
+                     help="build check: open the window, start the audio capture child "
+                          "without a sound card, close after SECONDS; exit 0 if clean. "
+                          "Refuses to run next to a settings file (throw-away copy only)")
     _at_args, _ = _ap.parse_known_args()
 
     for _ov in getattr(_at_args, "config_set", []) or []:
@@ -18544,6 +18577,17 @@ def main():
         setattr(config, _k, _val)
         print(f"[CONFIG-SET] config.{_k} = {_val!r}", flush=True)
 
+    if _at_args.selftest:
+        import rt_selftest
+        sys.exit(rt_selftest.run_selftest(_at_args.selftest, globals()))
+    if _at_args.smoke_close is not None:
+        import rt_selftest
+        _refusal = rt_selftest.smoke_refusal(globals())
+        if _refusal:
+            print(_refusal, flush=True)
+            sys.exit(2)
+        rt_selftest.install_guard(allow_capture=True)
+
     # v158: scipy.signal (2.8 s) is no longer imported by the CSS / RTTY /
     # BitSchreiber modems at load time.  Pull it in on a background thread
     # while the window is being built, so the first mode start - the saved
@@ -18556,6 +18600,8 @@ def main():
     root = tk.Tk()
     app = RadioTerminalGui(root)
     root.protocol("WM_DELETE_WINDOW", app.on_closing)
+    if _at_args.smoke_close is not None:
+        rt_selftest.arm_smoke_close(root, app, _at_args.smoke_close, globals())
 
     if _at_args.auto_test:
         if getattr(_at_args, "make_audiofile", None):

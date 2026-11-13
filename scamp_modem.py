@@ -18,7 +18,7 @@ import threading
 import time
 import queue
 from dataclasses import dataclass
-from typing import Callable, Optional, Tuple, List
+from typing import Callable, Optional, List
 
 import numpy as np
 
@@ -132,7 +132,6 @@ class ScampHfModem:
         self.proto.init(self.protocol_id)
 
     def reset_rx(self) -> None:
-        n = self.circbuffer_samples
         self._cb1_re.fill(0.0)
         self._cb1_im.fill(0.0)
         self._cb2_re.fill(0.0)

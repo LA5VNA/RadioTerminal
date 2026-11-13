@@ -1912,13 +1912,6 @@ class IFKPModem:
                     f"psk-signature callback raised {type(exc).__name__}: {exc}"
                 )
         return last_signature, last_status
-        if not tx_bits:
-            return None
-        n_cmp = min(len(tx_bits), len(rx_hard_bits))
-        if n_cmp <= 0:
-            return None
-        errs = sum(1 for a, b in zip(tx_bits[:n_cmp], rx_hard_bits[:n_cmp]) if int(a) != int(b))
-        return (n_cmp, errs)
 
     def _rx_fine_align(self) -> bool:
         """One-shot symbol-boundary alignment right after acquisition (v129).

@@ -44,17 +44,15 @@ from __future__ import annotations
 import json
 import math
 import os
-import queue
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import numpy as np
 
 from wintor import (
     WINTOR_HEADER1,
-    WINTOR_HEADER2,
     DecodedFrame,
     WinTORARQSession,
     WinTORCodec,

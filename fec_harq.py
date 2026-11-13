@@ -100,7 +100,7 @@ After each decode_block() call, the wrapper populates:
 from __future__ import annotations
 
 import math
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 try:
     from fec_api import (
@@ -431,7 +431,6 @@ class HarqFecWrapper(BlockFECBase):
         # If inner codec has its own _symbols_to_chunk_llrs (PolarFecHandler)
         if hasattr(inner, "_symbols_to_chunk_llrs"):
             # Polar handler deinterleaves internally; extract raw LLR here
-            bps = self._bits_per_symbol
             base = self._base_symbols_per_block
             deint_syms = (
                 inner._deinterleave_symbols(symbols[:base])
@@ -515,7 +514,7 @@ class HarqFecWrapper(BlockFECBase):
 
         # Reconstruct symbols + confidence from combined LLR for inner codec
         # We synthesize a "virtual" conf_block from the combined LLR magnitude.
-        n_llr = len(combined_llr)
+        len(combined_llr)
         base = self._base_symbols_per_block
         bps = self._bits_per_symbol
 

@@ -20,7 +20,7 @@ rattlegram_*, so the two modes cannot break each other.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 try:
     import config as _default_config

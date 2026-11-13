@@ -347,7 +347,6 @@ if __name__ == "__main__":
     import sys
     import os
     import wave
-    import struct
     import random
     import numpy as np
 

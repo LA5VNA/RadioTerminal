@@ -68,10 +68,7 @@ except Exception:
 from bs_sync import (
     FRAME_SYNC_BITS,
     MANCH_BITS_PER_BYTE,
-    build_frame,
     crc16_xmodem,
-    hamming_distance,
-    manchester_decode_bytes,
 )
 from bs_protocol import BsProtocol
 from bs_sync import BsSyncSystem, get_bs_sync_system
@@ -1519,7 +1516,6 @@ class BSModem:
                       f"n_bits={len(bit_conf)}")
 
         outputs: List[str] = []
-        dn = self.sync_system.display_name
         for msg in messages:
             self._synced = True
             self._emit_sync(True, 1.0, "\u25b8 decoded")

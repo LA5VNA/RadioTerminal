@@ -33,7 +33,7 @@ Dependencies: numpy, waterfall_id_font.py, config.py
 from __future__ import annotations
 
 import numpy as np
-from waterfall_id_font import text_to_bitmap, FONT_HEIGHT
+from waterfall_id_font import text_to_bitmap
 
 # Import config
 try:

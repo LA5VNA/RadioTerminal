@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import numpy as np
 import threading
-import time as _time_mod
 from typing import Optional, List, Callable
 
 try:
@@ -45,7 +44,7 @@ except ImportError:
     _default_config = None
 
 from fhss_protocol import FhssProtocol
-from fhss_sync import FhssSyncSystem, get_fhss_sync_system
+from fhss_sync import FhssSyncSystem
 from fec_viterbi import ViterbiK7R12
 from fec_rs import rs_encode_msg, rs_correct_msg, rs_correct_msg_with_erasures
 
@@ -755,7 +754,7 @@ class FHSSModem:
             text = self._decode_full(audio, base)
             with self._decode_result_lock:
                 if text:
-                    proto = self._rx_protocol_label()
+                    self._rx_protocol_label()
                     self._decode_result = f"\n{text}\n"
                     self._synced = True
                     self._last_decode_time = self._stream_t + 1.5

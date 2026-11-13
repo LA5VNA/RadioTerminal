@@ -76,8 +76,6 @@ What changes for callers
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -89,8 +87,6 @@ from wintor_phy import (
     FrameSearchHit,
     WinTORPhy,
     WinTORPhyConfig,
-    WINTOR_MARK_HZ,
-    WINTOR_SPACE_HZ,
     _make_tones,
     _render_bits,
     bits_to_bytes_lsb,

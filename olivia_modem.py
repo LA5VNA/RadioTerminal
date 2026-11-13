@@ -691,7 +691,7 @@ class OliviaModem:
             if in_sr_f > 0 and out_sr_f > in_sr_f:
                 ratio = out_sr_f / in_sr_f
                 if abs(ratio - round(ratio)) < 1e-9 and float(ratio) > 1.0:
-                    up = int(round(ratio))
+                    int(round(ratio))
                     tpp = int(config.OLIVIA_RESAMPLER_TAPS_PER_PHASE)
                     upsampler = _StreamingPolyphaseUpsampler(in_sr_f, out_sr_f, taps_per_phase=tpp)
                     chunk_n = int(config.OLIVIA_RESAMPLE_CHUNK_8K)

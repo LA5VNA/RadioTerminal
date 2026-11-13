@@ -73,7 +73,7 @@ error-correction layer added on top is new work.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple
+from typing import Optional
 
 import numpy as np
 

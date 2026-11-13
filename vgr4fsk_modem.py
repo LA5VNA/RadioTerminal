@@ -1859,7 +1859,6 @@ class VGR4FSKModem:
         self, symbol, match, total_energy, confidence
     ) -> str:
         """Process one symbol while sync-locked."""
-        sps = self.sps
         if match == 0:
             b1, b2 = 0, 0
         elif match == 1:
@@ -1978,7 +1977,6 @@ class VGR4FSKModem:
                 and secs_since_lock > self._lock_silence_end_min_s):
             end_of_signal = True
             self._log("EOS", f"silence timeout: silence={self._silence_count} > {self.silence_timeout}")
-        has_signal = (self._silence_count == 0)
         # Require sustained silence (VGR4FSK_EOS_MIN_SILENCE_SYMBOLS, 100 =
         # 2 s since v130; was 10) — an energy dip during valid reception must
         # not trigger premature EOS.  With the 30 % fraction a 10-symbol fade

@@ -727,7 +727,6 @@ def _demo() -> None:
     codec = WinTORFecCodec(mycall="LA1XXX")
     phy = WinTORFecPhy(codec, cfg)
 
-    sync_hdr = phy.sync_header_samples_200
     payload = b"ABCDEFGH"
 
     def run(noise_sigma: float, fade: bool, trials: int) -> Tuple[int, float]:

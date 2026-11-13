@@ -37,8 +37,7 @@ import math
 import numpy as np
 import threading
 import time as _time_mod
-import os
-from typing import Optional, List, Callable, Tuple
+from typing import Optional, List, Callable
 
 
 
@@ -70,8 +69,7 @@ except ImportError:
     _default_config = None
 
 from rtty_protocol import (
-    RTTYProtocol, LTRS_SHIFT, FIGS_SHIFT, DUMMY_CHAR,
-    CHAR_MAP_LTRS, CHAR_MAP_FIGS, INV_LTRS, INV_FIGS,
+    RTTYProtocol, LTRS_SHIFT, FIGS_SHIFT,
     build_interleaver, interleave_bits64, deinterleave_bits64,
     get_fec_block_params,
 )

@@ -48,11 +48,10 @@ Public API:
 from __future__ import annotations
 
 import collections
-import math
 import os
 import threading
 import time
-from typing import Callable, Deque, List, Optional, Tuple
+from typing import Callable, Deque, Optional, Tuple
 
 import numpy as np
 
@@ -61,7 +60,6 @@ from wintor_link import WinTORLink
 from wintor_phy import (
     WinTORPhy,
     WinTORPhyConfig,
-    WinTORArqRunner,
     StepInfo,
     WINTOR_MARK_HZ,
     WINTOR_SPACE_HZ,
@@ -571,7 +569,6 @@ class WinTORModem:
 
         with self._runner_lock:
             is_master = bool(self.runner.is_master)
-            phase = self.runner.phase
             session_role = self.runner.role  # "tx" or "rx" or "idle"
 
             # Treat any side currently in TX role (master, OR slave who has

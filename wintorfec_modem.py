@@ -66,7 +66,7 @@ from typing import Optional
 
 from wintor_modem import WinTORModem
 from wintorfec import FEC_DATA_BYTES_200, WinTORFecCodec
-from wintorfec_phy import WinTORFecArqRunner, WinTORFecPhy, WinTORFecPhyConfig
+from wintorfec_phy import WinTORFecPhy, WinTORFecPhyConfig
 
 __all__ = ["WinTORFecModem"]
 

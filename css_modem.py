@@ -2181,7 +2181,7 @@ class CSSModem:
                                 + (" - message complete" if complete else ""))
                 self._last_decode_time = time.monotonic()
                 self._last_decode_freq = float(self._rx_locked_freq)
-                _dn = getattr(self.sync_system, "display_name", f"CSS/SF{self.spreading_factor}")
+                getattr(self.sync_system, "display_name", f"CSS/SF{self.spreading_factor}")
                 # No newline wrapping (v108): a long text arrives as several
                 # 48-char frames (CSS_TX_MAX_FRAME_CHARS) and the old
                 # "\n{decoded}\n" broke it into short lines - mid-WORD, since

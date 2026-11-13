@@ -250,7 +250,6 @@ def _populate_from_registry() -> None:
             if is_sec:
                 RSID_SECONDARY[code] = rsid_label
 
-            extra = ""
             if fec_name == "NONE" and cfg.get("fec_type") != "toggle":
                 # No FEC info to convey for ordinary modes.
                 fec_out = ""

@@ -35,7 +35,6 @@ If your codec is naturally block-oriented, subclass BlockFECBase.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import List, Optional, Protocol, runtime_checkable, Any
 import importlib
 

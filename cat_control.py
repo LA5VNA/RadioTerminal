@@ -11,7 +11,6 @@
 # See the GNU General Public License (LICENSE) for details.
 
 import time
-import sys
 
 # Try to import pyserial. If it is missing, fall back to a dummy class
 # so the program does not crash.

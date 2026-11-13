@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v175 (07.11.2026)
+**Version:** v176 (13.11.2026)
 
 ---
 
@@ -136,6 +136,12 @@ and, when Inno Setup 6 or 7 is installed, `RadioTerminal_setup.iss` turns it int
 `RadioTerminal_setup_v<N>.exe`: a per-user installer (no administrator rights) to
 `%LOCALAPPDATA%\Programs\RadioTerminal` with a Start-menu shortcut and an uninstaller.
 Settings and logs are written next to `radioterminal.exe`, never inside `_internal`.
+
+Since v176 `lag_exe.bat` runs a **self-test** of the finished program before it packs it
+(`rt_selftest.py`): `radioterminal.exe --selftest <report>` checks modules, every non-ARQ
+mode's RSID and text loopback, the FEC codecs and the CW-ID without a window and without
+opening a sound card, a serial port or a radio, and `--smoke-close <seconds>` opens the
+window and closes it again. A failed check stops the build.
 
 ---
 

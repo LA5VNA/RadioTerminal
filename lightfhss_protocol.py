@@ -18,7 +18,6 @@ FEC decode with automatic RS/Turbo fallback.
 Self-contained: no imports from other lightfhss_* modules.
 """
 
-import time
 import random
 import math as _math
 import numpy as np
@@ -335,7 +334,6 @@ class LightFHSSProtocol:
         _dbg(f"Decode start: {n_complete} block(s)  {n_sym} syms  pad={pad}  avg_snr={avg_snr:.2f}")
 
         # Diagnostic stats
-        snr_list  = [c for c in conf if c > 0]
         low_conf  = sum(1 for c in conf if 0 < c < 0.50)
         _dbg(f"Conf stats: low_conf={low_conf}/{n_sym}")
 

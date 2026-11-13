@@ -60,6 +60,7 @@ pyinstaller --onedir %UPXARG% ^
   --exclude-module=sympy --exclude-module=networkx ^
   --exclude-module=jax --exclude-module=jaxlib --exclude-module=cupy --exclude-module=numexpr ^
   radioterminal.py
+if %errorlevel% neq 0 (echo [ERROR] PyInstaller failed for radioterminal.py - build stopped & pause & exit /b 1)
 pyinstaller --onedir %UPXARG% ^
   --hidden-import=config ^
   --hidden-import=sounddevice --hidden-import=pyqtgraph ^
@@ -70,6 +71,7 @@ pyinstaller --onedir %UPXARG% ^
   --exclude-module=sympy --exclude-module=networkx ^
   --exclude-module=jax --exclude-module=jaxlib --exclude-module=cupy --exclude-module=numexpr ^
   waterfall_monitor.py
+if %errorlevel% neq 0 (echo [ERROR] PyInstaller failed for waterfall_monitor.py - build stopped & pause & exit /b 1)
 
 
 REM /MIR mirrors the fresh build and deletes leftovers from older builds
@@ -86,6 +88,19 @@ robocopy %OUT%\radioterminal %OUT%\All_File   /E /S
 fc /b %SRC%config.py %OUT%\All_File\config.py >nul || (echo [ERROR] config.py in All_File is NOT equal to %SRC%config.py - build stopped & pause & exit /b 1)
 REM User manual, technical description and changelog go next to the exe (zip + installer); they are in docs\ in the repo, skipped if docs\ is missing
 if exist %SRC%docs\RadioTerminal_User_Manual.pdf robocopy %SRC%docs %OUT%\All_File RadioTerminal_User_Manual.pdf RadioTerminal_Technical_Description.pdf Read_me_Changelog.txt
+
+REM -- Self-test of the finished exe, before zip and installer (rt_selftest.py). It runs on a
+REM throw-away copy: the run writes settings and logs next to the exe, which must never ship.
+REM neq 0 (not "errorlevel 1"): a crashed exe returns a negative code.
+set ST=%OUT%\_selftest_copy
+if exist "%ST%" rd /S /Q "%ST%"
+if exist "%OUT%\selftest_report.txt" del "%OUT%\selftest_report.txt"
+robocopy "%OUT%\All_File" "%ST%" /E >nul
+"%ST%\radioterminal.exe" --selftest "%OUT%\selftest_report.txt"
+if %errorlevel% neq 0 (echo [ERROR] self-test FAILED - see %OUT%\selftest_report.txt - build stopped & pause & exit /b 1)
+"%ST%\radioterminal.exe" --smoke-close 15
+if %errorlevel% neq 0 (echo [ERROR] window smoke test FAILED - build stopped & pause & exit /b 1)
+rd /S /Q "%ST%"
 
 
 

@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v175
- Date    : 07.11.2026
+ Version : v176
+ Date    : 13.11.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -33,6 +33,22 @@
                   Strate (DF4KV).
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
+================================================================================
+ v176 (13.11.2026)   - FHSS and VGR4FSK "Send CW-ID" now sends Morse like
+                       IFKP (no RSID, no data burst).
+                       * Built-in self-test (rt_selftest.py, new module):
+                         radioterminal(.exe) --selftest REPORT runs 36 checks
+                         without a window (modules, 12 modes RSID + text
+                         loopback, 10 module self-checks, FEC round trips,
+                         CW-ID, Tcl/Tk, exe folder) and blocks every sound
+                         card, serial port and new process; --smoke-close
+                         SECONDS opens the window and closes it again.
+                         lag_exe.bat runs both on a copy of the finished
+                         program and stops the build when one fails, and
+                         also stops when PyInstaller fails.
+                       * Code clean-up: unused imports, unused local
+                         variables and two unreachable blocks removed; no
+                         change in behaviour.
 ================================================================================
  v175 (07.11.2026)   - RTTY sends where you click in the waterfall, as Olivia
                        does (v175 includes v174 of 05.11.2026, which was not

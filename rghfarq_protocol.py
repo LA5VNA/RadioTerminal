@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import codecs
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import Optional
 
 # Frame is exactly one rate-1/3 polar burst.
 FRAME_BYTES = 85

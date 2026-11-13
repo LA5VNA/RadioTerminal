@@ -66,7 +66,6 @@ redundant symbols, which is ≈5 symbols for k=24, roughly following RFC 6330.
 from __future__ import annotations
 
 import math
-import struct
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -606,10 +605,10 @@ class RaptorCodec:
         # recovered is k_int bytes; first k are source symbols
         result = recovered[: self.k]
 
-        ok_count = sum(
+        sum(
             1 for i in range(self.k) if not (erased[i])
         )
-        total_ok = sum(1 for i in range(self.k) if not erased[i])
+        sum(1 for i in range(self.k) if not erased[i])
         self.last_status = self._lt.last_status
         self.last_error = self._lt.last_error
         self.last_metrics = self._lt.last_metrics

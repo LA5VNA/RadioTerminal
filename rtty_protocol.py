@@ -27,7 +27,7 @@ Ported from open-source RTTY code by LA5VNA.
 
 from __future__ import annotations
 
-from typing import List, Optional, Tuple, Dict
+from typing import List, Tuple, Dict
 
 # ---------------------------------------------------------------------------
 #  Baudot / ITA2 character tables
