@@ -472,10 +472,6 @@ class IFKPModem:
         except Exception:
             pass
 
-    def _debug_log(self, tag: str, msg: str) -> None:
-        if self.debug:
-            print(f"[IFKP:{tag}] {msg}")
-
     def set_center_freq(self, freq_hz: float) -> None:
         self.center_freq = float(freq_hz)
         if self._tx_freq is None:

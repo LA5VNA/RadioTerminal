@@ -474,11 +474,6 @@ class FHSSModem:
             return "FHSS/Conv+RS"
         return "FHSS/Conv"
 
-    @property
-    def _erasure_stats_str(self) -> str:
-        """Last erasure count for debug display."""
-        return getattr(self, '_last_erasure_count', '')
-
     def _emit_sync(self, synced: bool, score: float, extra: str = ""):
         with self._sync_lock:
             cb = self._sync_callback
@@ -1945,8 +1940,7 @@ class FHSSModem:
 
     # ========== header ==========
 
-    def _demod_header(self, audio: np.ndarray, start: int, cfo: float,
-                      require_unanimous: bool = False) -> Optional[int]:
+    def _demod_header(self, audio: np.ndarray, start: int, cfo: float) -> Optional[int]:
         """Decode FEC-protected header using soft-decision LLR combining.
 
         Each repetition produces 26 symbols (52 coded bits via LLR).

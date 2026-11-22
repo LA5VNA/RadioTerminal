@@ -40,8 +40,8 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 176
-APP_VERSION_DATE = "13.11.2026"
+APP_VERSION = 177
+APP_VERSION_DATE = "22.11.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
@@ -199,7 +199,6 @@ TROUBLESHOOTING
        If you still observe it, increase ptt_tail in Setup.
 """
 
-import sys
 import threading
 import time
 import queue
@@ -300,7 +299,6 @@ if getattr(sys, 'frozen', False):
                 sys.path.insert(0, exe_dir)
             config_path = os.path.abspath(external_config_path)
             # Decode info hidden – do not print to terminal
-            # print(f"[DEBUG] Config file: {config_path}")
             # Reload config to use external version
             if 'config' in sys.modules:
                 import importlib
@@ -315,15 +313,12 @@ if getattr(sys, 'frozen', False):
                 if hasattr(config, '__file__'):
                     config_path = os.path.abspath(config.__file__)
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Config file: {config_path}")
                 else:
                     # Config is bundled in exe, display exe path
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Config file: bundled in exe ({os.path.abspath(sys.executable)})")
                     pass
             except:
                 # Decode info hidden – do not print to terminal
-                # print(f"[DEBUG] Config file: bundled in exe ({os.path.abspath(sys.executable)})")
                 pass
     except ImportError as e:
         # Fallback to bundled version
@@ -333,14 +328,11 @@ if getattr(sys, 'frozen', False):
                 if hasattr(config, '__file__'):
                     config_path = os.path.abspath(config.__file__)
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Config file: {config_path}")
                 else:
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Config file: bundled in exe ({os.path.abspath(sys.executable)})")
                     pass
             except:
                 # Decode info hidden – do not print to terminal
-                # print(f"[DEBUG] Config file: bundled in exe ({os.path.abspath(sys.executable)})")
                 pass
         except ImportError:
             print(f"[ERROR] Could not load config.py: {e}")
@@ -352,7 +344,6 @@ else:
     try:
         config_path = os.path.abspath(config.__file__)
         # Decode info hidden – do not print to terminal
-        # print(f"[DEBUG] Config file: {config_path}")
     except:
         # Fallback: try to find config.py in the script folder
         script_dir = os.path.dirname(__file__)
@@ -360,7 +351,6 @@ else:
         if os.path.exists(possible_config_path):
             config_path = os.path.abspath(possible_config_path)
             # Decode info hidden – do not print to terminal
-            # print(f"[DEBUG] Config file: {config_path}")
 
 
 # _ensure_runtime_config_defaults moved to rt_config_defaults.py (imported above).
@@ -1329,9 +1319,6 @@ class RadioTerminalGui:
     def signal_polarity_inverted(self, value) -> None:
         self._polarity.inverted = value
 
-    def _signal_polarity_factor(self) -> float:
-        return self._polarity.factor()
-
     def _apply_signal_polarity_to_tx(self, audio):
         """Apply polarity flip (only). Scaling is applied once in _play_tx_audio() at play-time."""
         return self._polarity.apply_tx(audio)
@@ -1815,37 +1802,6 @@ class RadioTerminalGui:
         except Exception:
             pass
         self._dbg(f"Debug logging toggled -> {enabled}")
-
-    def _refresh_wintor_harq_status(self) -> None:
-        """On-demand HARQ-stats snapshot (no longer self-scheduled).
-
-        Previously this re-armed itself every 5 s on the Tk main thread.
-        Removed after a freeze that appeared right after LINKED
-        (the chain was the newest mainthread work and the
-        simplest candidate to back out). The query is still useful for
-        manual inspection — bind to a menu item if desired, or call
-        ``WINTOR_modem.harq_stats()`` from a script.
-        """
-        try:
-            modem = getattr(self, "WINTOR_modem", None)
-            if modem is None:
-                return
-            stats = modem.harq_stats() or {}
-            phase = (
-                getattr(modem.runner, "phase", "?").upper()
-                if hasattr(modem, "runner") else "?"
-            )
-            txt = (
-                f"WinTOR | {phase} | "
-                f"Frames: {stats.get('frames_seen', 0)} | "
-                f"Clean: {stats.get('crc_ok_first', 0)} | "
-                f"Rescued: {stats.get('rescued', 0)} | "
-                f"Hard-miss: {stats.get('hard_miss', 0)} | "
-                f"Buf: {stats.get('buffered', 0)}"
-            )
-            self.status_var.set(txt)
-        except Exception as e:
-            self._dbg(f"_refresh_wintor_harq_status raised: {e}")
 
     # ── WinTOR control-bar handlers ──────────────────────────────────────
 
@@ -4458,11 +4414,6 @@ class RadioTerminalGui:
             debug_enabled = self.cat_ptt_debug_var.get() if hasattr(self, 'cat_ptt_debug_var') else False
             self.cat.debug = debug_enabled
     
-    def on_radio_tab_changed(self):
-        """Callback when radio notebook tab changes - reset CAT/PTT based on active tab"""
-        if not self.running and not self.SoftARQ_running and not self.Olivia_running and not self.CSS_running and not self.IFKP_running and not self.FHSS_running and not self.BS_running and not self.RATTLEGRAM_running and not self.RGHF_running and not self.VGR4FSK_running and not self.RTTY_running and not self.LIGHTFHSS_running and not self.WINTOR_running:
-            self.refresh_com_ports()
-    
     @staticmethod
     def _strip_device_index(name: str) -> str:
         """Strip the '[N] ' prefix from a device name."""
@@ -4823,13 +4774,6 @@ class RadioTerminalGui:
         except Exception:
             pass
 
-    def toggle_scamp(self):
-        """Toggle SCAMP modem (Start/Stop)"""
-        if self.running:
-            self.stop_modem()
-        else:
-            self.start_modem()
-    
     def toggle_system(self):
         """Toggle modem (Start/Stop) - routes to SCAMP or SoftARQ based on system selection"""
         # Get system selection (formerly sync)
@@ -5428,11 +5372,6 @@ class RadioTerminalGui:
                 return result
         return None
     
-    def _apply_arq_exclusion_rules(self):
-        """ARQ can now be used together with SoftARQ - exclusivity removed."""
-        # ARQ and SoftARQ can be used together; this function makes no changes.
-        pass
-    
     def _update_arq_state_for_selected_system_fec(self):
         """SoftARQ rule: only RS is allowed and ARQ is mandatory."""
         if not hasattr(self, "SoftARQ_arq_check"):
@@ -5813,22 +5752,6 @@ class RadioTerminalGui:
     
     
         
-    def _get_system_state(self):
-        """Get state for all systems. Returns dict with system names as keys and True/False values."""
-        return {
-            "SCAMP": getattr(self, 'running', False),
-            "OLIVIA": getattr(self, 'Olivia_running', False),
-            "CSS": getattr(self, 'CSS_running', False),
-            "FHSS": getattr(self, 'FHSS_running', False),
-            "FHSS8": getattr(self, 'FHSS_running', False),
-            "IFKP": getattr(self, 'IFKP_running', False),
-            "BITSCHREIBER": getattr(self, 'BS_running', False),
-            "RATTLEGRAM": getattr(self, 'RATTLEGRAM_running', False),
-            "RGHF": getattr(self, 'RGHF_running', False),
-            "VGR4FSK": getattr(self, 'VGR4FSK_running', False),
-            "RTTY": getattr(self, 'RTTY_running', False),
-        }
-    
     def _stop_all_systems(self, keep_waterfall=False):
         """Stop all running systems. Generic function that works for all systems."""
         systems_stopped = []
@@ -7905,43 +7828,6 @@ class RadioTerminalGui:
         if self.Olivia_audio_stream is not None:
             self._dbg("Olivia RX stream RESUMED after TX")
 
-    def _pause_softarq_rx_stream_for_tx(self) -> bool:
-        if not getattr(self, "SoftARQ_running", False):
-            return False
-        if getattr(self, "SoftARQ_audio_stream", None) is None:
-            self._dbg("SoftARQ RX stream pause: already None")
-            return False
-        try:
-            self.SoftARQ_audio_stream.stop()
-            self.SoftARQ_audio_stream.close()
-        except Exception:
-            pass
-        self.SoftARQ_audio_stream = None
-        self._audio_cb_reset("SoftARQ")
-        self._dbg("SoftARQ RX stream PAUSED for TX")
-        return True
-
-    def _resume_softarq_rx_stream_after_tx(self) -> None:
-        if not getattr(self, "SoftARQ_running", False):
-            return
-        if getattr(self, "SoftARQ_audio_stream", None) is not None:
-            return
-        in_dev = self.get_selected_in_device()
-        if in_dev is None:
-            return
-        block_size = int(config.SAMPLE_RATE / config.BAUD_RATE * config.AUDIO_BLOCK_SYMBOLS)
-        self.SoftARQ_audio_stream = sd.InputStream(
-            callback=self.SoftARQ_audio_callback,
-            channels=1,
-            samplerate=config.SAMPLE_RATE,
-            blocksize=block_size,
-            device=in_dev,
-            dtype='float32',
-            latency=config.AUDIO_INPUT_LATENCY,
-        )
-        self.SoftARQ_audio_stream.start()
-        self._dbg("SoftARQ RX stream RESUMED after TX")
-
     def _pause_bs_rx_stream_for_tx(self) -> bool:
         if not getattr(self, "BS_running", False):
             return False
@@ -8946,31 +8832,6 @@ class RadioTerminalGui:
                     self._rxview.emit("\n".join(ts + ln for ln in lines))
             else:
                 self._rxview.emit(txt)
-
-    def reset_bs_sync_manual(self) -> None:
-        """Manual reset for BitSchreiber sync state."""
-        try:
-            current = (self.system_var.get() if hasattr(self, "system_var") else "").upper().strip()
-        except Exception:
-            current = ""
-        if current != "BITSCHREIBER":
-            return
-        if not self.BS_running or not self.BS_modem:
-            return
-        if self.BS_audio_queue is not None:
-            try:
-                while True:
-                    self.BS_audio_queue.get_nowait()
-            except queue.Empty:
-                pass
-        self.BS_modem._reset()
-        self.BS_last_rx_text = ""
-        self.BS_last_rx_ts = 0.0
-        self._cancel_bs_sync_clear_job()
-        self._bs_sync_clear_token += 1
-        if hasattr(self, "sync_indicator_frame"):
-            self._hide_sync_indicator()
-        self.set_rx_status("")
 
     def _schedule_bs_sync_clear(self) -> None:
         hold_s = float(getattr(config, "BS_RX_SYNC_HOLD_S", 5.0) or 5.0)
@@ -11926,50 +11787,6 @@ class RadioTerminalGui:
             self._hide_sync_indicator()
         self.set_rx_status("")
 
-    def _pause_wintor_rx_stream_for_tx(self) -> bool:
-        if not getattr(self, "WINTOR_running", False):
-            return False
-        if getattr(self, "WINTOR_audio_stream", None) is None:
-            return False
-        try:
-            self.WINTOR_audio_stream.stop()
-            self.WINTOR_audio_stream.close()
-            self.WINTOR_audio_stream = None
-            self._audio_cb_reset("WinTOR")
-            return True
-        except Exception:
-            return False
-
-    def _resume_wintor_rx_stream_after_tx(self) -> None:
-        if not getattr(self, "WINTOR_running", False):
-            return
-        if getattr(self, "WINTOR_audio_stream", None) is not None:
-            return
-        try:
-            in_dev = self.get_selected_in_device()
-            # Take the rate from the modem that is actually running, not from
-            # the WinTOR config constant: the FEC variant has its own
-            # WINTORFEC_SAMPLE_RATE, and reopening the input stream at the
-            # wrong rate after a transmission would silently break RX.
-            _wt_sr = int(getattr(self.WINTOR_modem, "sample_rate", 0)
-                         or getattr(config, "WINTOR_SAMPLE_RATE", 48000))
-            _wt_block = int(_wt_sr * 0.02)
-            self.WINTOR_audio_stream = sd.InputStream(
-                callback=self.WINTOR_audio_callback,
-                channels=1,
-                samplerate=_wt_sr,
-                blocksize=_wt_block,
-                device=in_dev,
-                dtype="float32",
-                latency=config.AUDIO_INPUT_LATENCY,
-            )
-            self.WINTOR_audio_stream.start()
-            if self.WINTOR_modem is not None:
-                self.WINTOR_modem._reset()
-        except Exception as e:
-            print(f"[WinTOR RX Resume Error] {e}")
-
-
     def stop_Olivia(self):
         """Stop Olivia (fldigi-compatible) modem"""
         # Restore original stdout if it was replaced for debug
@@ -12825,69 +12642,6 @@ class RadioTerminalGui:
                     pass
 
         threading.Thread(target=do_send_id_standalone, daemon=True).start()
-    
-    def physical_transmit(self, text_or_bytes, fec_type):
-        """Physical transmission - used by ArqHandler"""
-        if not self.SoftARQ_running or not self.SoftARQ_modem:
-            return
-
-        paused_rx_stream = self._pause_softarq_rx_stream_for_tx()
-        if paused_rx_stream:
-            time.sleep(0.12)
-        self.SoftARQ_transmitting = True
-
-        try:
-            data_audio = self.SoftARQ_modem.modulate(text_or_bytes, fec_type=fec_type)
-            data_audio = self._apply_signal_polarity_to_tx(data_audio)
-            arq_sr = float(config.SAMPLE_RATE)
-            self._dbg(f"SoftARQ TX: {len(data_audio)} samples ({len(data_audio)/arq_sr:.2f}s) FEC={fec_type}")
-
-            arq_center = float(getattr(self.SoftARQ_modem, 'center_freq', config.OLIVIA_CENTER_FREQ))
-            # ARQ frames never include RSID. For control frames (ACK/NACK/EOT) it would
-            # trigger the remote RSID detector → ~10s buffering → frame missed. For data
-            # frames it wastes 10s per packet; both stations already negotiate ARQ mode
-            # before the session, so RSID adds no information.
-            _is_arq_frame = fec_type.upper() in (
-                "ARQ_ACK", "ARQ_NACK", "ARQ_EOT", "ARQ_DATA",
-                "ARQ_LINK_REQ", "ARQ_LINK_ACK", "ARQ_DISC_REQ", "ARQ_DISC_ACK",
-            )
-            rsid_audio = None if _is_arq_frame else self._get_rsid_tx_audio(arq_sr, arq_center)
-            if rsid_audio is not None:
-                rsid_audio = self._apply_signal_polarity_to_tx(rsid_audio)
-
-            if self._ptt_enabled():
-                self._set_ptt(True)
-                tx_vis_duration = config.TX_VIS_TONE_DURATION_S
-                tx_vis_silence = config.TX_VIS_SILENCE_AFTER_S
-                if self.cat and getattr(self.cat, 'enabled', False):
-                    time.sleep(0.2)
-                time.sleep(tx_vis_duration + tx_vis_silence)
-            self._play_tx_audio(rsid_audio, data_audio, arq_sr, self.get_selected_out_device(), "SoftARQ")
-        except Exception as e:
-            print(f"[TX Err] {e}")
-        finally:
-            if self._ptt_enabled():
-                time.sleep(0.1)
-                self._set_ptt(False)
-
-            self.SoftARQ_transmitting = False
-            self.SoftARQ_rx_mute_until = time.time() + float(config.POST_TX_RX_MUTE)
-            if self.SoftARQ_modem:
-                self.SoftARQ_modem._reset()
-            if paused_rx_stream:
-                try:
-                    self._resume_softarq_rx_stream_after_tx()
-                except Exception:
-                    pass
-    
-    @property
-    def selected_fec(self):
-        """Selected FEC type - used by ArqHandler"""
-        if not self.SoftARQ_running or not self.SoftARQ_modem:
-            return None
-        fec_type = self.shared_fec_var.get() if hasattr(self, "shared_fec_var") else "RS"
-        fec_type = fec_type or "RS"
-        return self.SoftARQ_modem.fec_from_name(fec_type)
     
     def send_text(self):
         """Send only new text (after tx_sent_end) from the send window. Incremental sending."""
@@ -14466,14 +14220,6 @@ class RadioTerminalGui:
         except Exception:
             pass
     
-    def _on_arq_chunk_sent(self, start_offset: int, end_offset: int):
-        """Called from ArqHandler when an ARQ chunk is sent and ACKed. Marks chunk as sent (bold/dark green).
-        start_offset/end_offset are relative to the start of this transmission (payload)."""
-        base = getattr(self, "_arq_send_old_end", 0)
-        s, e = base + start_offset, base + end_offset
-        if hasattr(self, "root") and self.root:
-            self.root.after(0, lambda s=s, e=e: self._mark_tx_sent(s, e))
-    
     def _on_arq_send_complete(self):
         """Called from ArqHandler when the full ARQ transmission is complete. Updates tx_sent_end and status (like _on_send_done)."""
         self.set_SoftARQ_tx_status("")  # Clear TX status when sending is complete
@@ -14867,21 +14613,14 @@ class RadioTerminalGui:
                     waterfall_exe = os.path.join(exe_dir, "waterfall_monitor.exe")
 
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Running as exe: {getattr(sys, 'frozen', False)}")
-                    # print(f"[DEBUG] sys.executable: {sys.executable}")
-                    # print(f"[DEBUG] exe_dir: {exe_dir}")
-                    # print(f"[DEBUG] Searching for: {waterfall_exe}")
-                    # print(f"[DEBUG] File exists: {os.path.exists(waterfall_exe)}")
 
                     if not os.path.exists(waterfall_exe):
                         # Also try the current working directory
                         cwd_exe = os.path.join(os.getcwd(), "waterfall_monitor.exe")
                         # Decode info hidden – do not print to terminal
-                        # print(f"[DEBUG] Also trying: {cwd_exe}")
                         if os.path.exists(cwd_exe):
                             waterfall_exe = cwd_exe
                             # Decode info hidden – do not print to terminal
-                            # print(f"[DEBUG] Found waterfall_monitor.exe in CWD")
                             pass
                         else:
                             error_msg = (
@@ -14898,7 +14637,6 @@ class RadioTerminalGui:
 
                     cmd = [waterfall_exe]
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Starting: {cmd}")
                 else:
                     # Running as Python script (not exe)
                     script_path = os.path.join(os.path.dirname(__file__), "waterfall_monitor.py")
@@ -14914,8 +14652,6 @@ class RadioTerminalGui:
                 
                 # Start process
                 # Decode info hidden – do not print to terminal
-                # print(f"[DEBUG] Starting waterfall with command: {cmd}")
-                # print(f"[DEBUG] Working directory: {os.getcwd()}")
 
                 # For exe, set working directory to the exe folder
                 process_cwd = None
@@ -14926,7 +14662,6 @@ class RadioTerminalGui:
                         exe_dir = os.path.dirname(os.path.abspath(sys.executable))
                     process_cwd = exe_dir
                     # Decode info hidden – do not print to terminal
-                    # print(f"[DEBUG] Setting process working directory to: {process_cwd}")
                 
                 # DEVNULL, not PIPE: nothing ever read these pipes, and the
                 # monitor prints ~146 bytes of debug per waterfall click. Once
@@ -14954,7 +14689,6 @@ class RadioTerminalGui:
                     pass
                 
                 # Decode info hidden – do not print to terminal
-                # print(f"[DEBUG] Waterfall process started: PID={self.waterfall_process.pid}")
                 self.waterfall_active = True
             except Exception as e:
                 error_msg = f"Could not start waterfall monitor: {e}"
@@ -15923,10 +15657,6 @@ class RadioTerminalGui:
 
     def wav_stop_recording(self) -> None:
         self._wav.stop()
-
-    @staticmethod
-    def _write_wav(path: str, samples: np.ndarray, sample_rate: int) -> None:
-        WavController.write_wav(path, samples, sample_rate)
 
     def wav_play_file(self) -> None:
         if self._wav_playback_active:

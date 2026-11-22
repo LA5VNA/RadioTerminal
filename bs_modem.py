@@ -141,16 +141,6 @@ class _BSAgc:
 # Audio generation
 # ------------------------------------------------------------------
 
-def make_tone_lut(
-    samples_per_pixel: int,
-    samplerate: int,
-    tone_hz: float,
-    amplitude: float,
-) -> np.ndarray:
-    t = np.arange(samples_per_pixel, dtype=np.float32) / np.float32(samplerate)
-    return (amplitude * np.sin(2.0 * np.pi * np.float32(tone_hz) * t)).astype(np.float32)
-
-
 def bits_to_audio(
     bits: Sequence[int],
     samplerate: int,
@@ -392,13 +382,6 @@ class HellBReceiver:
             return self._calibrated_threshold
         return self.cfg.threshold
 
-    def _bit_at(self, start: int) -> int:
-        chunk = self.sample_buffer[start: start + self.samples_per_pixel]
-        mag = self.tone_magnitude(chunk)
-        self.last_mag = mag
-        self.peak_mag = max(self.peak_mag, mag)
-        return 1 if mag >= self._current_threshold() else 0
-
     # ---- preamble search (adaptive cluster-boundary algorithm) --------
 
     def _search_preamble(self) -> Optional[int]:
@@ -574,34 +557,6 @@ class HellBReceiver:
         self._calibrated_threshold = None
 
     # ---- bit / magnitude reading ----------------------------------------
-
-    def _consume_exact_bits(self, n_bits: int) -> Optional[List[int]]:
-        need = n_bits * self.samples_per_pixel
-        if len(self.sample_buffer) < need:
-            return None
-        out: List[int] = []
-        for i in range(n_bits):
-            out.append(self._bit_at(i * self.samples_per_pixel))
-        self.sample_buffer = self.sample_buffer[need:]
-        self._abs_pos += need
-        return out
-
-    def _consume_exact_mags(self, n_bits: int) -> Optional[List[float]]:
-        """Read n_bits worth of tone magnitudes, advancing sample_buffer."""
-        need = n_bits * self.samples_per_pixel
-        if len(self.sample_buffer) < need:
-            return None
-        mags: List[float] = []
-        for i in range(n_bits):
-            start = i * self.samples_per_pixel
-            chunk = self.sample_buffer[start: start + self.samples_per_pixel]
-            mag = self.tone_magnitude(chunk)
-            self.last_mag = mag
-            self.peak_mag = max(self.peak_mag, mag)
-            mags.append(mag)
-        self.sample_buffer = self.sample_buffer[need:]
-        self._abs_pos += need
-        return mags
 
     def _scan_silence(self, samples: np.ndarray) -> None:
         """Log runs of exact-zero raw samples as insertion evidence.
@@ -1004,30 +959,6 @@ class HellBReceiver:
         self._rx_mags = []
         self._len_pos = 0
         self._calibrated_threshold = None
-
-    @staticmethod
-    def _soft_manchester_decode(mags: Sequence[float]) -> bytes:
-        """Decode Manchester using soft-decision on magnitude pairs.
-
-        For each pair (mag_a, mag_b), if mag_a > mag_b the data bit is 1
-        (Manchester [high, low]), otherwise 0 (Manchester [low, high]).
-        This avoids threshold quantization and gains ~3 dB over hard decisions.
-        """
-        n_pairs = len(mags) // 2
-        n_bytes = n_pairs // 8
-        out = bytearray()
-        byte_val = 0
-        bit_count = 0
-        for i in range(n_bytes * 8):
-            idx = i * 2
-            data_bit = 1 if mags[idx] > mags[idx + 1] else 0
-            byte_val = (byte_val << 1) | data_bit
-            bit_count += 1
-            if bit_count == 8:
-                out.append(byte_val & 0xFF)
-                byte_val = 0
-                bit_count = 0
-        return bytes(out)
 
     @staticmethod
     def _soft_manchester_decode_with_conf(

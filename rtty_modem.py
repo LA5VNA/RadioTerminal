@@ -210,6 +210,7 @@ class RTTYModem:
         # FEC block params
         self._data_chars, self._pad_chars, self._chars_per_block = \
             get_fec_block_params(self.fec_mode)
+        self.vp_phase: float = float(getattr(cfg, "RTTY_VITERBI_PHASE", 45.0))    # degrees each tone's phase is shifted
 
         # Bandpass filter
         self._bp_sos = None
@@ -258,6 +259,8 @@ class RTTYModem:
     # --------------------------------------------------------------- reset
     def _reset(self):
         self._log("STATE", f"_reset() locked={getattr(self, '_locked', '?')}")
+        if self.fec_mode == "VITERBI":
+            self._vp = None
         self._buffer = np.array([], dtype=np.float32)
         self._locked = False
         self._scratchpad: List[tuple] = []
@@ -428,6 +431,8 @@ class RTTYModem:
             self._progress_callback = cb
 
     def _emit_progress(self, event: str, data: str = ""):
+        if self.fec_mode == "VITERBI" and self._vp_hold_event(event, data):
+            return
         with self._progress_lock:
             cb = self._progress_callback
         if cb is None:
@@ -479,6 +484,8 @@ class RTTYModem:
 
     def modulate(self, text: str, fec_type: str = "") -> np.ndarray:
         """Generate RTTY audio signal from text."""
+        if self.fec_mode == "VITERBI":
+            return self._vp_modulate(text)
         baudot_payload = self._tx_payload(text)
 
         tx_fsk_chars: List[int] = []
@@ -609,6 +616,8 @@ class RTTYModem:
 
     def process_buffer(self, block: np.ndarray) -> str:
         """Process incoming audio block. Returns decoded text or ''."""
+        if self.fec_mode == "VITERBI" and not self._vp_busy:
+            return self._vp_process(block)
         chunk = block.flatten().astype(np.float32)
 
         if self._samples_to_skip > 0:
@@ -1182,7 +1191,9 @@ class RTTYModem:
                 coded.append(val)
                 confs.append(sum(am_cs[b * 8:(b + 1) * 8]) / 8.0)
             dec = self._viterbi_codec.decode(coded, conf=confs)
-            return bool(dec) and len(dec) >= dc and [d & 0x1F for d in dec[:dc]] == list(payload)
+            # Whole bytes: the TX encodes 5-bit codes, so the top 3 bits are 0. Masking them let AM bits misread in
+            # a fade (mostly ones) decode as LTRS pads (0x5F 0xFF 0xFF) and confirm a false block (diagnose 17.11.2026)
+            return bool(dec) and len(dec) >= dc and list(dec[:dc]) == list(payload)
         if self.fec_mode == "DUAL":
             if len(am_raw) < 64:
                 return False
@@ -1449,7 +1460,13 @@ class RTTYModem:
             if self.fec_mode == "DUAL":
                 all_decoded += self._decode_dual_blocks(*part)
             elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-                all_decoded += self._decode_viterbi_blocks(*part, s)
+                # Candidate K3 (diagnose 18.11.2026): a confirmed block steers only the 2 blocks on each side;
+                # a block further away keeps its received characters (all cpb of them, as the FSK text has them)
+                dec = self._decode_viterbi_blocks(*part, s)
+                near = [c for c in conf if s <= c < e]
+                for k, b in enumerate(range(s, s + (e - s) // cpb * cpb, cpb)):
+                    all_decoded += (dec[k * dc:(k + 1) * dc] if any(abs(b - c) <= 2 * cpb for c in near)
+                                    else rx_chars[b:b + cpb])
             else:
                 all_decoded += self._decode_rs_blocks(*part, s)
             # The characters after a part's last whole block (the block with the
@@ -1611,7 +1628,9 @@ class RTTYModem:
                     am_byte_confs.append(0.0)
 
             decoded = self._viterbi_codec.decode(coded_bytes, conf=am_byte_confs)
-            if decoded and len(decoded) >= dc:
+            # Whole bytes, as in _fec_block_confirms: a top bit set is a decode error, so the block counts as failed
+            # and its FSK characters stand (diagnose 17.11.2026)
+            if decoded and len(decoded) >= dc and not any(d >> 5 for d in decoded[:dc]):
                 fsk_cs = list(rx_fsk_c[i:i + dc]) if rx_fsk_c else []
                 vit = [d & 0x1F for d in decoded[:dc]]
                 kept = self._keep_trusted_fsk(vit, payload[:dc], fsk_cs)
@@ -1698,3 +1717,518 @@ class RTTYModem:
                 all_decoded.extend(payload)
 
         return all_decoded
+
+    # ===================================================================
+    #  VITERBI, stop bit edition (candidate, attempt 6, 20.11.2026): the FEC rides in the length of the stop bits
+    # ===================================================================
+    # On the air this is plain RTTY: the text as ordinary characters (start bit, 5 bits, stop bit), mark and space
+    # tone, continuous phase, flat level, and not one character more than the text. The only difference: the
+    # stop bit is not always 1.5 bits but between 1.23 and 1.77 bits. Character k starts tau[k] bits later than
+    # on the plain 7.5-bit grid, |tau| <= 0.134 bit; a "step" is the change of tau from one character to the
+    # next, counted as an angle (one turn = baud / shift = 0.267 bit, the time in which the two tones slip one
+    # turn against each other).
+    #   steps 0 .. _VP_HDR-1: a fixed pseudo-random pattern _vp_const()['pn'] (finds the first character),
+    #                         two bits each: +-RTTY_VITERBI_PHASE or +-(180 - RTTY_VITERBI_PHASE) degrees
+    #   the next 18 steps:    the frame length three times (8 bits + 4 check bits), two bits each
+    #   the rest:             payload, _VP_BITS bits each (8 steps of 45 degrees = 0.033 bit, Gray coded)
+    # Payload = CRC-16 + 6 tail bits + the parity bits of a recursive systematic K=7 code (1, 171/133) whose
+    # systematic bits are the message characters themselves (the tones); spread over the whole frame.
+    # Receiver: one complex sum per tone and slot against a clock that never stops. The space tone's phase
+    # against the mark tone's phase at a start edge is the time of that edge, so each character gives one
+    # complex value, and the turn from one character's value to the next is the step: _VP_BITS soft bits. Soft
+    # tone values + soft step values go to one Viterbi decode. CRC decides; when it fails but the decoded frame
+    # agrees with at least _VP_Q_MIN of the soft weight, the corrected text is shown all the same.
+    # The unchanged start-stop path runs beside it and gives the live text; once a frame is verified its 'start' /
+    # 'done' events are held: a frame that decodes gives one 'done' with the corrected text, one that does not gives
+    # the held events back unchanged. A signal with no phase pattern (plain RTTY) is never held.
+    # Attempt 7b (21.11.2026): the frame search shows its own 'start' and lights sync only when the pattern AND the
+    # length field agree; a pattern hit alone holds the events silently and gives them back unchanged.
+    # shortcut: frequency offsets beyond +-12 Hz are not followed, widen 'dfs' if air needs it.
+    # shortcut: a frame is found only from its start (no mid-frame entry), add one if air needs it.
+    _vp = None
+    _vp_busy = False
+    _VP_SUB = 49                 # samples per sub-bin, about 1/20 bit
+    _VP_KEEP = 48000             # sub-bins of history kept (about 53 s; the longest frame is 42 s)
+    _VP_MAXN = 255
+    # 83 = 1 + _VP_HDR + _VP_LEN + _VP_X: the smallest frame with room for the CRC and tail bits (attempt 7c; 60 made
+    # the transmitter raise for frames of 60-82 characters, and the receiver accept such a length)
+    _VP_MINN = 83                # a shorter text goes out as plain RTTY with no FEC; a short last frame is filled with LTRS
+    _VP_X = 22                   # CRC-16 + 6 tail bits
+    _VP_LEN = 36                 # symbols that carry the length field (after the pattern), one bit each
+    _VP_DET = 24                 # characters in the framing detector
+    _VP_THR = 0.33               # framing detector (start bits on space, stop bits on mark)
+    _VP_PRE = 4                  # the first character is searched from this many characters before the detector's
+    _VP_SRCH = 28                # place to this many after it (the detector fires before the whole window is in)
+    _VP_HDR = 24                 # phase steps (two bits each) in the pattern check
+    _VP_PN_THR = 0.6             # normalised agreement with the pattern
+    _VP_EARLY = 16             # phase steps in the early pattern check
+    _VP_EARLY_THR = 0.8
+    _VP_PASSES = 3             # decode passes
+    _VP_K = 0.6                  # weight of a phase value against a tone value
+    _VP_BITS = 1                 # FEC bits a payload symbol carries: 1 = no change or 3 steps, 2 = 0 / 1 / 2 / 3 steps
+    _VP_STEP = 30.0              # degrees between two sizes (one turn = baud / shift = 0.267 bit; 30 = 0.022 bit)
+    _VP_EDGE = 2.0             # weight of the short edge reading (stop bit + start bit only) where the long one is poor
+    _VP_ON = True            # TX: False = the same characters as plain RTTY with no FEC (bench reference)
+    _VP_Q_MIN = 0.9       # re-encode agreement that shows the corrected text of a frame whose CRC fails (above 1 = never)
+    _VP_SHARE_MIN = 0.18  # and the least share of the soft weight the stop bit readings must carry for that
+    _VP_PAR = [bin(i).count("1") & 1 for i in range(128)]
+
+    def _vp_const(self) -> dict:
+        c = self.__dict__.get("_vpc")
+        if c is None:
+            bps = self.sample_rate / self.baud / self._VP_SUB            # sub-bins per bit
+            par = np.array(self._VP_PAR)
+            reg = np.arange(64)[:, None] | (np.arange(2)[None, :] << 6)  # (next state, older bit) -> 7-bit register
+            r, pn = 0x1FF, []
+            for _ in range(self._VP_MAXN):                               # 9-bit shift register sequence
+                pn.append(r & 1)
+                r = (r >> 1) | (((r ^ (r >> 4)) & 1) << 8)
+            w = int(round(bps))
+            chars = np.round(np.arange(self._VP_DET) * 7.5 * bps).astype(int)
+            c = self._vpc = dict(
+                bps=bps, W=w, W15=int(round(1.5 * bps)), stop=int(round(6 * bps)),
+                prev=reg >> 1, u=par[reg & 0o133], us=2.0 * par[reg & 0o133] - 1.0, ps=2.0 * par[reg & 0o171] - 1.0,
+                pn=np.array(pn), soff=np.round(np.arange(7) * bps).astype(int), dchars=chars,
+                dspan=int(chars[-1]) + int(round(7.5 * bps)) + w,
+                dfs=2 * np.pi * np.arange(-12.0, 12.01, 0.5) * self._VP_SUB / self.sample_rate,
+                phi=math.radians(self.vp_phase), beta=math.pi - math.radians(self.vp_phase), lay={})
+        return c
+
+    def _vp_layout(self, n: int) -> dict:
+        """Where the CRC / tail bits and the parity bits of an n-character frame sit in its payload slots.
+        Payload slot j: j < 5n is data slot j % 5 of character j // 5, the rest are the start slots from 36 on."""
+        c = self._vp_const()
+        lay = c["lay"].get(n)
+        if lay is None:
+            x = self._VP_X
+            nbits = 5 * n + x                                            # trellis steps = parity bits made
+            m = self._VP_BITS * (n - 1 - self._VP_HDR - self._VP_LEN)    # payload phase bits
+            nk = min(m - x, nbits)                                     # parity bits sent
+            k = max(1, int(round(0.618 * m)))
+            while math.gcd(k, m) != 1:
+                k += 1
+            perm = (np.arange(m) * k) % m
+            lay = c["lay"][n] = dict(L=nbits, M=m, sx=perm[:x], keep=(np.arange(nk) * nbits) // nk,
+                                     sp=perm[x:x + nk])
+        return lay
+
+    def _vp_encode(self, bits) -> tuple:
+        """-> (6 tail bits, parity bits) of the terminated recursive systematic code."""
+        par, s, tail, out = self._VP_PAR, 0, [], []
+        for k in range(len(bits) + 6):
+            fb = par[(s << 1) & 0o133]
+            u = int(bits[k]) if k < len(bits) else fb                    # tail: brings the register to zero
+            v = (s << 1) | (u ^ fb)
+            out.append(par[v & 0o171])
+            if k >= len(bits):
+                tail.append(u)
+            s = v & 63
+        return tail, out
+
+    @staticmethod
+    def _vp_crc(info) -> List[int]:
+        import zlib
+        crc = zlib.crc32(np.packbits(np.array(info, dtype=np.uint8)).tobytes()) & 0xFFFF
+        return [(crc >> (15 - k)) & 1 for k in range(16)]
+
+    def _vp_frame(self, chunk: List[int]) -> tuple:
+        """-> (the frame's characters, its phase bits [n, 7])."""
+        chunk = list(chunk) + [LTRS_SHIFT] * (self._VP_MINN - len(chunk))
+        n = len(chunk)
+        lay, c = self._vp_layout(n), self._vp_const()
+        chk = (n >> 4) ^ (n & 15) ^ 5
+        lenbits = [(n >> (7 - k)) & 1 for k in range(8)] + [(chk >> (3 - k)) & 1 for k in range(4)]
+        info = [(code >> b) & 1 for code in chunk for b in range(5)]
+        crc = self._vp_crc(info)
+        tail, parity = self._vp_encode(info + crc)
+        flat = np.ones(lay["M"], dtype=int)
+        flat[lay["sx"]] = crc + tail
+        flat[lay["sp"]] = np.array(parity)[lay["keep"]]
+        # a length bit has a symbol of its own: the smallest or the largest size (bits (0,1) / (1,1)), read by bit 0
+        return chunk, np.vstack((c["pn"][:2 * self._VP_HDR].reshape(-1, 2),
+                                 np.stack((lenbits * 3, [1] * self._VP_LEN), axis=1),
+                                 # _VP_BITS 1: a payload bit too has a symbol of its own, smallest or largest size
+                                 flat.reshape(-1, 2) if self._VP_BITS == 2 else np.stack((flat, np.ones_like(flat)), axis=1)))
+
+    def _vp_angles(self, sym) -> np.ndarray:
+        """Phase bits [n - 1, 2] of a frame -> the delay angle of each of its n characters.
+        A symbol is the SIZE of the change of the angle to the next character: level 0..3 (bits (0,1), (0,0),
+        (1,0), (1,1)) = 0 / 1 / 2 / 3 steps of _VP_STEP degrees. The sign carries nothing: it always leads
+        back towards the plain grid, so no stop bit is more than 3 steps off 1.5 bits (a plain start-stop
+        receiver loses characters in step with that deviation)."""
+        size = np.array([[1, 0], [2, 3]])[sym[:, 0], sym[:, 1]] * math.radians(self._VP_STEP)
+        ang = np.zeros(len(sym) + 1)
+        for k, s in enumerate(size):
+            ang[k + 1] = ang[k] - s if ang[k] > 0 else ang[k] + s
+        return ang
+
+    def _vp_modulate(self, text: str) -> np.ndarray:
+        keep = self.tx_figs_after_space_viterbi
+        self.tx_figs_after_space_viterbi = True          # '599 599' on unshift-on-space receivers (fldigi)
+        try:
+            payload = self._tx_payload(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+        finally:
+            self.tx_figs_after_space_viterbi = keep
+        codes, steps, mode, i = [], [], 'LTRS', 0
+        # a text too long for one frame goes out in frames of equal size (one place kept for the FIGS restated at a
+        # frame start): full frames + the rest left a last frame too short to carry its CRC (attempt 7c)
+        n = len(payload)
+        take = n if n <= self._VP_MAXN else -(-n // -(-n // (self._VP_MAXN - 1)))
+        while i < len(payload):
+            head = [FIGS_SHIFT] if mode == 'FIGS' else []            # every frame starts in letters: restate FIGS
+            chunk = head + payload[i:i + take]
+            i += take
+            for code in chunk:
+                mode = {LTRS_SHIFT: 'LTRS', FIGS_SHIFT: 'FIGS'}.get(code, mode)
+            if len(payload) < self._VP_MINN or not self._VP_ON:     # too short for a frame: plain RTTY, no FEC
+                step = np.zeros(len(chunk))
+            else:
+                chunk, sym = self._vp_frame(chunk)
+                step = self._vp_angles(sym)
+            codes += chunk
+            steps.append(step)
+        if not codes:
+            return np.zeros(0, dtype=np.float32)
+        fs = self.sample_rate
+        bits = np.array([[0] + [(code >> b) & 1 for b in range(5)] + [1] for code in codes])
+        # Plain continuous-phase FSK, nothing but the two tones. The FEC rides in WHEN each character starts:
+        # character k starts tau[k] bits after its place on the plain 7.5-bit grid (0 for the first character of a
+        # frame and for text with no FEC), so the stop bit before it lasts 1.5 + tau[k] - tau[k-1] bits. The phase
+        # between the space tone and the mark tone at a start edge turns once per baud / shift bit of delay, so a
+        # symbol's angle is a delay of angle / turn bits (45 degrees = 0.033 bit at 45.45 baud and 170 Hz).
+        turn = 2 * np.pi * (self._tx_mark_freq - self._tx_space_freq) / self.baud      # rad per bit of delay
+        tau = np.angle(np.exp(1j * np.concatenate(steps))) / turn
+        dur = np.tile([1.0] * 6 + [1.5], len(codes))
+        dur[6::7] += np.diff(np.append(tau, 0.0))
+        edges = np.round(np.concatenate(([0.0], np.cumsum(dur))) * fs / self.baud).astype(int)
+        reps = np.diff(edges)
+        pre, post = int(round(self.tx_preamble_s * fs)), int(round(self.tx_postamble_s * fs))
+        f = np.concatenate((np.full(pre, self._tx_mark_freq),
+                            np.repeat(np.where(bits.ravel() == 1, self._tx_mark_freq, self._tx_space_freq), reps),
+                            np.full(post, self._tx_mark_freq)))
+        audio = np.sin(2 * np.pi * np.cumsum(f) / fs)
+        audio[-100:] *= np.linspace(1, 0, 100)
+        self._log("TX", f"vp text={len(text)} chars, {len(payload)} codes, {len(codes)} on the air, "
+                        f"phase +-{self.vp_phase:g} deg, {len(audio) / fs:.1f}s")
+        return (audio * self.tx_volume).astype(np.float32)
+
+    def _vp_hold_event(self, event: str, data: str) -> bool:
+        """True = a 'start' / 'done' of the start-stop path is held because a verified frame is open."""
+        st = self._vp
+        if not self._vp_busy or st is None:
+            return False
+        if event == "start":
+            st["fsk_open"] = True
+        elif event == "done":
+            st["fsk_open"] = False
+        op = st["open"]
+        if op is None or not op["ok"] or event not in ("start", "done"):
+            return False
+        if event == "start" and op["own"] and not op["start"]:
+            op["own"] = False                            # the frame search has shown no 'start' yet: this one opens the message
+            return False
+        st["held"].append((event, data))
+        return True
+
+    def _vp_env(self, st: dict, i, w: int):
+        """Mark and space envelopes of the windows of w sub-bins that start at the absolute sub-bins i."""
+        j = np.clip(np.asarray(i) - st["base"], 0, st["fill"] - 1 - w)
+        return np.abs(st["cm"][j + w] - st["cm"][j]), np.abs(st["cs"][j + w] - st["cs"][j])
+
+    def _vp_process(self, block: np.ndarray) -> str:
+        block = np.asarray(block).ravel()
+        if len(block) > self.sample_rate:                                # keep one call well inside the history
+            return "".join(self._vp_process(block[i:i + self.sample_rate])
+                           for i in range(0, len(block), self.sample_rate))
+        st = self._vp
+        if st is None:
+            st = self._vp = dict(carry=np.zeros(0), n=0, cm=np.zeros(1 << 16, complex), cs=np.zeros(1 << 16, complex),
+                                 base=0, fill=1, scan=0, open=None, fsk_open=False, held=[])
+        sub = self._VP_SUB
+        x = np.concatenate((st["carry"], block.astype(np.float64)))
+        nb = len(x) // sub
+        st["carry"] = x[nb * sub:]
+        if nb:
+            if st["fill"] + nb > len(st["cm"]):
+                drop = st["fill"] - self._VP_KEEP
+                for key in ("cm", "cs"):
+                    st[key][:st["fill"] - drop] = st[key][drop:st["fill"]]
+                st["base"] += drop
+                st["fill"] -= drop
+            ph = -2j * np.pi / self.sample_rate * (st["n"] + np.arange(nb * sub))
+            f0 = st["fill"]
+            for key, f in (("cm", self.mark_freq), ("cs", self.space_freq)):
+                acc = (x[:nb * sub] * np.exp(ph * f)).reshape(nb, sub).sum(axis=1)
+                st[key][f0:f0 + nb] = st[key][f0 - 1] + np.cumsum(acc)
+            st["fill"] += nb
+            st["n"] += nb * sub
+        self._vp_busy = True
+        # No AM parity on the air any more: the old block decode is off while the start-stop path runs (an endless
+        # block length). Set here and not in __init__ (attempt 7e): there a direct _fec_decode_blocks call looped
+        # 2**30 times over the block alignments (tests/_test_rtty_fec_resync.py never finished)
+        cpb, self._chars_per_block = self._chars_per_block, 1 << 30
+        if st["open"] is not None and st["open"]["N"] is not None:
+            self._fec_ind_on = True                      # FEC tag on the sync label while a verified frame is open
+        try:
+            txt = self._vp_plain(block)
+        finally:
+            self._vp_busy = False
+            self._chars_per_block = cpb
+        if self._vp is not st:                                           # reset from outside while it ran
+            return txt
+        was_held = st["open"] is not None and st["open"]["ok"]
+        out = self._vp_step(st)
+        if out is not None:
+            return out
+        return "" if was_held or (st["open"] is not None and st["open"]["ok"]) else txt
+
+    def _vp_step(self, st: dict):
+        """Framing detector, pattern and length check, frame decode. -> the text a closed frame gives, or None."""
+        c = self._vp_const()
+        w, bps = c["W"], c["bps"]
+        r = w // 2
+        total = st["base"] + st["fill"] - 1                              # sub-bins received (absolute count)
+        op = st["open"]
+        if op is None:
+            hi = min(total - c["dspan"], st["scan"] + 4096)
+            if hi - r < st["scan"]:
+                return None
+            a = np.arange(max(st["base"], st["scan"] - r), hi + 1)
+            g = a[:, None] + c["dchars"][None, :]
+            m0, s0 = self._vp_env(st, g, w)
+            m1, s1 = self._vp_env(st, g + c["stop"], c["W15"])
+            rho = (s0 - m0 + m1 - s1).sum(axis=1) / np.maximum((s0 + m0 + m1 + s1).sum(axis=1), 1e-12)
+            k0 = max(0, st["scan"] - a[0])
+            st["scan"] = hi - r + 1
+            for k in k0 + np.flatnonzero(rho[k0:len(a) - r] >= self._VP_THR):
+                if rho[k] >= rho[max(0, k - r):k + r + 1].max():
+                    op = st["open"] = dict(a0=int(a[k]), det=int(a[k]), rho=float(rho[k]), N=None, ok=False)
+                    st["scan"] = int(a[k]) + 1
+                    break
+            if op is None:
+                return None
+        if op["N"] is None:
+            pre, srch, hdr, ln = self._VP_PRE, self._VP_SRCH, self._VP_HDR, self._VP_LEN
+            char, early = 7.5 * bps, self._VP_EARLY
+            pnpm = 2.0 * c["pn"] - 1.0
+
+            def pattern(d, cand, cnt):
+                """Best (first character, quarter turn, agreement) for the pattern's first cnt steps."""
+                best = (int(cand[0]), 0, -1.0)
+                for r in range(1):               # shortcut: the steps are differences, there is no quarter turn to find
+                    win = self._vp_bits(d, r)[cand[:, None] + np.arange(cnt)[None, :]].reshape(len(cand), 2 * cnt)
+                    corr = (win @ pnpm[:2 * cnt]) / np.maximum(np.abs(win).sum(axis=1), 1e-12)
+                    k = int(np.argmax(corr))
+                    if corr[k] > best[2]:
+                        best = (int(cand[k]), r, float(corr[k]))
+                return best
+            if not op["ok"]:
+                # early check, tried again every 4 characters: the sooner the frame is known, the fewer stray
+                # start-stop messages get out before the events are held
+                k = op.setdefault("k", 4)
+                last = k > srch                  # no early hit (fading at the frame start): the long check decides
+                k, cnt, thr = (srch, hdr, self._VP_PN_THR) if last else (k, early, self._VP_EARLY_THR)
+                if total < op["a0"] + int(round((k + cnt + 1) * char)) + 2 * w:
+                    return None
+                pos, _main, d = self._vp_soft(st, op["a0"], -pre, pre + k + cnt + 1)
+                g0, _r, corr = pattern(d, np.arange(pre + k + 1), cnt)
+                if corr < thr:
+                    op["k"] = k + 4
+                    if last:
+                        st["open"] = None
+                        st["scan"] = op["a0"] + int(round(srch * char))
+                    return None
+                op.update(a0=int(pos[g0]), ok=True, own=not st["fsk_open"], start=False,
+                          end=int(pos[g0]) + int(round((hdr + ln) * char)))
+                # A pattern hit alone only holds the start-stop events: plain RTTY gives such hits too (false in
+                # 141 of 990 bench runs), so nothing is shown until the length field agrees as well.
+            if total < op["a0"] + int(round((hdr + ln + pre + 1) * char)) + 2 * w:
+                return None
+            pos, _main, d = self._vp_soft(st, op["a0"], -pre, 2 * pre + hdr + ln + 1)
+            g0, r, corr = pattern(d, np.arange(pre - 2, pre + 3), hdr)
+            yl = self._vp_bits(d[g0 + hdr:g0 + hdr + ln], r)[:, 0].reshape(3, 12)
+            b = yl.sum(axis=0) > 0
+            agree = int(((yl > 0) == b[None, :]).sum())
+            n = sum(int(v) << (7 - k) for k, v in enumerate(b[:8]))
+            chk = sum(int(v) << (3 - k) for k, v in enumerate(b[8:]))
+            ok = corr >= self._VP_PN_THR and n >= self._VP_MINN and chk == (n >> 4) ^ (n & 15) ^ 5 and agree >= 31
+            self._log("VP", f"framing at {op['a0'] * self._VP_SUB / self.sample_rate:.2f}s rho={op['rho']:.2f}: "
+                            f"pattern {corr:.2f} at char {g0 - pre:+d}, length {n} agree {agree}/36 "
+                            f"{'frame' if ok else 'not a frame'}")
+            if not ok:
+                op["end"] = op["det"] + int(round(4 * char))     # a false early hit must not hide a frame behind it
+                return self._vp_close(st, None)
+            op.update(a0=int(pos[g0]), N=n, end=int(pos[g0]) + int(round((n + 1) * char)) + 2 * w)
+            if op["own"]:                                # the start-stop path has opened no message of its own
+                op["start"] = True
+                self._emit_progress("start", f"FEC={self.fec_mode}")
+            self._fec_ind_on = True                      # pattern and length field agree: the FEC tag goes on
+            self._emit_sync(True, corr)
+        if total < op["end"]:
+            return None
+        return self._vp_close(st, self._vp_decode(st, op))
+
+    def _vp_bits(self, d, r: int = 0, nb: int = 2):
+        """Phase steps [k] (complex) -> their two soft bits [k, 2]. Only the size of a step's angle counts (see
+        _vp_angles): bit 0 = one of the two large levels, bit 1 = one of the two outer levels. r, nb: unused."""
+        d = np.asarray(d)
+        psi = np.minimum(np.abs(np.angle(d)) * 45.0 / self._VP_STEP + np.pi / 8, np.pi) - np.pi / 2
+        return np.stack((np.abs(d) * np.sin(psi), np.abs(d) * np.sin(np.abs(psi) - np.pi / 4)), axis=-1)
+
+    def _vp_soft(self, st: dict, a0: int, lo: int, n: int, bits=None) -> tuple:
+        """Characters lo .. lo+n-1 of the grid whose character 0 starts at sub-bin a0. bits [n, 5] (second decode
+        pass): the data bits to take as sent, else the tone decisions.
+        -> (start sub-bin per character, soft tone values [n, 5] (> 0: mark), phase steps [n - 1] (complex): step k
+        is the turn from character k to k + 1 plus an unknown number of quarter turns, its size is its weight)."""
+        c = self._vp_const()
+        w, bps, stop = c["W"], c["bps"], c["stop"]
+        pos = a0 + np.round(np.arange(lo, lo + n) * 7.5 * bps).astype(int)
+        d = 0
+        for b in range(0, n, 24):                # timing follow on the start / stop bits (sound-card clock offset)
+            p = pos[b:b + 24]
+
+            def framing(e):
+                m0, s0 = self._vp_env(st, p + d + e, w)
+                m1, s1 = self._vp_env(st, p + d + e + stop, c["W15"])
+                return float((s0 - m0).sum() + (m1 - s1).sum())
+            d += max(range(-3, 4), key=lambda e: (framing(e), -abs(e)))
+            pos[b:b + 24] += d
+        sl = pos[:, None] + c["soff"][None, :]                           # slot starts: start bit, 5 data bits, stop bit
+        wd = np.array([w] * 6 + [c["W15"]])
+        j = np.clip(sl - st["base"], 0, st["fill"] - 1 - wd[None, :])
+        zm, zs = st["cm"][j + wd] - st["cm"][j], st["cs"][j + wd] - st["cs"][j]
+        m, s = np.abs(zm), np.abs(zs)
+        # Each tone is judged against its own on and off level, read from the start bit (space on, mark off) and
+        # the stop bit (mark on, space off) of the characters around: when one tone fades, the other still decides
+        m_on, s_off = self._vp_env(st, pos + stop, w)
+        ker = np.ones(min(25, n)) / min(25, n)
+        m_on, m_off, s_on, s_off = (np.convolve(v, ker, mode="same")[:n, None] for v in (m_on, m[:, 0], s[:, 0], s_off))
+        wm = np.maximum(m_on - m_off, 0.0) / np.maximum(m_on + m_off, 1e-12)
+        ws = np.maximum(s_on - s_off, 0.0) / np.maximum(s_on + s_off, 1e-12)
+        main = (m[:, 1:6] - (m_on + m_off) / 2) * wm - (s[:, 1:6] - (s_on + s_off) / 2) * ws
+        # Phase. Start bit and data bits of a character are plain continuous-phase FSK, so against the centre
+        # frequency the phase walks up through a mark bit and down through a space bit. Each slot's sum is turned to
+        # the centre frequency and back by that walk since the character's start (start bit space, data bits as
+        # decided): the six slots then show one phase, the character's own.
+        if bits is None:
+            bits = main > 0
+            rel = 0.5 + 0.5 * np.minimum(np.abs(main) / max(float(np.median(np.abs(main))), 1e-12), 1.0)
+        else:
+            rel = np.ones((n, 5))
+        # slot 7 = the stop bit BEFORE the character: the mark tone as it stands when the start edge comes
+        sgn = np.concatenate((-np.ones((n, 1)), 2.0 * np.asarray(bits) - 1.0, np.ones((n, 2))), axis=1)
+        # a wrong data bit turns every later slot of its character about a quarter turn: weigh by the trust so far
+        wgt = np.concatenate((np.ones((n, 2)), np.cumprod(rel, axis=1), np.ones((n, 1))), axis=1)
+        posf = a0 + np.arange(lo, lo + n) * 7.5 * bps                    # the grid without rounding or timing steps
+        slp = np.concatenate((sl, sl[:, :1] - c["W15"]), axis=1)
+        wdp = np.append(wd, c["W15"])
+        j = np.clip(slp - st["base"], 0, st["fill"] - 1 - wdp[None, :])
+        zm, zs = st["cm"][j + wdp] - st["cm"][j], st["cs"][j + wdp] - st["cs"][j]
+        tc = slp + wdp / 2.0
+        # Phase. The sums are taken against a clock that never stops, so a tone's phase in a slot does not depend
+        # on where the window sits. In continuous-phase FSK the mark tone's phase moves only while the space tone
+        # is on, and the other way round, by k radians per sub-bin (the phase between the tones). Inside one
+        # character those times are whole bits, known from the data bits: every mark slot is turned back to the
+        # mark phase just before the start edge, every space slot to the space phase of the start bit.
+        k = 2 * np.pi * (self.mark_freq - self.space_freq) * self._VP_SUB / self.sample_rate
+        mark = (sgn[:, :7] > 0).astype(float)
+        nsp = np.concatenate((np.cumsum(1.0 - mark, axis=1) - (1.0 - mark), np.zeros((n, 1))), axis=1)
+        nmk = np.concatenate((np.cumsum(mark, axis=1) - mark, np.zeros((n, 1))), axis=1)
+        z = np.where(sgn > 0, zm * np.exp(1j * k * bps * nsp), zs * np.exp(-1j * k * bps * nmk)) * wgt
+
+        def box(v, size):
+            return np.convolve(v, np.ones(min(size, len(v))), mode="same")[:len(v)]
+        # frequency offset inside the character: the one where its neighbourhood adds up best
+        rot = np.exp(-1j * c["dfs"][:, None, None] * (tc - posf[:, None] - 3 * bps)[None])
+        mk, sp = ((z[None] * rot * sel[None]).sum(axis=2) for sel in (sgn > 0, sgn < 0))
+        best = np.array([box(v, 13) for v in np.abs(mk) ** 2 + np.abs(sp) ** 2]).argmax(axis=0)
+        mk, sp = mk[best, np.arange(n)], sp[best, np.arange(n)]
+        coh = (np.abs(mk) + np.abs(sp)) / np.maximum(np.abs(z).sum(axis=1), 1e-12)   # 0..1: how well the slots agree
+        # The space phase against the mark phase at the start edge is k times the moment the edge came. Against
+        # the plain 7.5-bit grid that leaves the character's own delay: its two FEC bits. A frequency offset
+        # turns both tones alike and falls out.
+        d = sp * np.conj(mk) * np.exp(-1j * k * (posf - a0))
+        # The FEC bits are in the CHANGE of the delay from the character before: all that is common or slow (the
+        # grid's own place, a clock offset, the path's phase between the tones) falls out, also right after a fade.
+        v = d[1:] * np.conj(d[:-1])                              # value k = the step from character k to k + 1
+        cp = np.sqrt(coh[1:] * coh[:-1])
+        v = v / np.maximum(np.abs(v) ** 0.75, 1e-12) * cp
+        if self._VP_EDGE:
+            # fast fading: the slots of a character no longer add up. The stop bit before the edge (mark) and the
+            # start bit after it (space) alone still show the edge time; they count where the long sums are poor.
+            ze = (z * rot[best, np.arange(n)])[:, [0, 7]]
+            e = ze[:, 0] * np.conj(ze[:, 1]) * np.exp(-1j * k * (posf - a0))
+            e = e[1:] * np.conj(e[:-1])
+            v = v + self._VP_EDGE * (1 - cp) * e / np.maximum(np.abs(e) ** 0.75, 1e-12)
+        return pos, main, self._VP_K * v
+
+    def _vp_decode(self, st: dict, op: dict):
+        """Soft values of the whole frame, Viterbi, CRC. -> text, or None when the frame does not decode."""
+        c = self._vp_const()
+        n, lead = op["N"], 8
+        lay = self._vp_layout(n)
+        hdr, hs = self._VP_HDR, self._VP_HDR + self._VP_LEN
+        pnpm = 2.0 * c["pn"][:2 * hdr] - 1.0
+        bits = None
+        for _pass in range(self._VP_PASSES):     # later passes: the phase is read with the decoded bits as the tones
+            _pos, main_all, d = self._vp_soft(st, op["a0"], -lead, lead + n + 2, bits)
+            main, d = main_all[lead:lead + n], d[lead:lead + n - 1]
+            flat = self._vp_bits(d[hs:])[:, :self._VP_BITS].ravel()
+            ls = np.concatenate((main.ravel(), flat[lay["sx"]]))
+            lp = np.zeros(lay["L"])
+            lp[lay["keep"]] = flat[lay["sp"]]
+            pm = np.full(64, -1e18)
+            pm[0] = 0.0
+            dec = np.empty((lay["L"], 64), dtype=np.int8)
+            for k in range(lay["L"]):
+                cand = pm[c["prev"]] + ls[k] * c["us"] + lp[k] * c["ps"]
+                dec[k] = cand[:, 1] > cand[:, 0]
+                pm = cand.max(axis=1)
+            u, state = np.empty(lay["L"], dtype=int), 0
+            for k in range(lay["L"] - 1, -1, -1):
+                h = dec[k, state]
+                u[k] = c["u"][state, h]
+                state = c["prev"][state, h]
+            info = [int(v) for v in u[:5 * n]]
+            crc_ok = self._vp_crc(info) == [int(v) for v in u[5 * n:5 * n + 16]]
+            if crc_ok:
+                break
+            bits = main_all > 0
+            bits[lead:lead + n] = u[:5 * n].reshape(n, 5) > 0
+        _tail, parity = self._vp_encode(u[:5 * n + 16])
+        q = float(((2 * u - 1) * ls).sum() + ((2 * np.array(parity) - 1) * lp).sum()) \
+            / max(float(np.abs(ls).sum() + np.abs(lp).sum()), 1e-12)
+        share = float(np.abs(lp).sum() / max(np.abs(ls).sum() + np.abs(lp).sum(), 1e-12))
+        # a frame whose CRC fails: its corrected text is shown when the stop bit readings carried real weight
+        # (fast fading leaves them next to none, and the "correction" is then worse than the plain text)
+        ok = crc_ok or (q >= self._VP_Q_MIN and share >= self._VP_SHARE_MIN)
+        self._log("VP", f"frame n={n} crc={'ok' if crc_ok else 'FAIL'} q={q:.2f} "
+                        f"phase share {share:.2f} "
+                        f"{'accepted' if ok else 'rejected'}")
+        if not ok:
+            return None
+        codes = [sum(info[5 * j + b] << b for b in range(5)) for j in range(n)]
+        # no strip: a space or line break at a frame's edge belongs to the text when it goes out in several frames
+        return self.proto.baudot_to_string(codes).replace("\r", "")
+
+    def _vp_close(self, st: dict, text):
+        """End of a frame. text None: give the held start-stop events back unchanged. Else one 'done' with text."""
+        op, held = st["open"], st["held"]
+        st["open"], st["held"] = None, []
+        self._fec_ind_on = False                         # the FEC tag ends with the frame
+        st["scan"] = op["end"] - 2 * self._vp_const()["W"]
+        if text is None:
+            if op["own"] and op["start"]:                # our 'start' stands for the first held one
+                held = held[1:] if held else [("done", "")]
+            for event, data in held:
+                self._emit_progress(event, data)
+            return " ".join(d for e, d in held if e == "done" and d)
+        self._emit_progress("done", text)
+        self._reset()                                    # the start-stop path must not give the same message again
+        self._vp = st
+        st["fsk_open"] = False
+        self._samples_to_skip = int(self.sample_rate * self.lockout_after_decode_s)
+        return text
+
+
+RTTYModem._vp_plain = RTTYModem.process_buffer     # the start-stop path, before any harness wraps process_buffer

@@ -513,9 +513,6 @@ class WinTORARQSession:
     def request_iss(self) -> None:
         self.want_iss = True
 
-    def request_irs(self) -> None:
-        self.want_irs = True
-
     def _ack_transmit(self) -> None:
         self.pkt_counter = (self.pkt_counter + 1) & 0x03
         self.cur_hdr ^= 0xFF

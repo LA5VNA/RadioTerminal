@@ -109,7 +109,6 @@ class CatControl:
                     except Exception:
                         pass
                     # Decode detail is hidden - do not print it to the terminal
-                    # print(f"[CAT] Connected to {port} @ {baud}bd (Addr: {hex(address)})")
                 except Exception as e:
                     print(f"[CAT Error] Could not open {port}: {e}")
                     self.enabled = False

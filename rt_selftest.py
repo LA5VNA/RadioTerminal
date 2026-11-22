@@ -356,7 +356,8 @@ def check_files(env):
     assert os.path.normcase(loaded) == os.path.normcase(want), f"config loaded from {loaded}"
     assert os.path.isfile(os.path.join(d, "waterfall_monitor.exe")), "waterfall_monitor.exe missing"
     have = [f for f in DOC_FILES if os.path.isfile(os.path.join(d, f))]
-    assert len(have) in (0, len(DOC_FILES)), \
+    # the backup build ships both PDFs but never a changelog (bygg_etter_jobb.py stops on one in All_File)
+    assert len(have) in (0, len(DOC_FILES)) or set(DOC_FILES) - set(have) == {"Read_me_Changelog.txt"}, \
         f"docs incomplete: missing {', '.join(sorted(set(DOC_FILES) - set(have)))}"
     return f"config.py loaded from the exe folder, waterfall_monitor.exe, docs {len(have)}/{len(DOC_FILES)}"
 

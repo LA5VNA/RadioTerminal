@@ -264,9 +264,6 @@ class WinTORLink:
             raw = bytes(text)
         self._tx_text.extend(raw)
 
-    def queue_bytes(self, data: bytes) -> None:
-        self.queue_text(data)
-
     def _go_idle(self) -> None:
         self.phase = self.IDLE
         self.is_master = False

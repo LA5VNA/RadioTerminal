@@ -364,17 +364,6 @@ class RSFecHandler(BlockFECBase):
 _GEN_POLY_CACHE: dict[int, list[int]] = {}
 
 
-def _rs_generator_poly_cached(nsym: int) -> list[int]:
-    cached = _GEN_POLY_CACHE.get(nsym)
-    if cached is not None:
-        return cached
-    g: list[int] = [1]
-    for i in range(nsym):
-        g = poly_mul(g, [1, gf_pow(2, i)])
-    _GEN_POLY_CACHE[nsym] = g
-    return g
-
-
 def rs_find_errors_v2(err_loc: list[int], nmess: int) -> list[int]:
     """Chien search with correct position mapping for shortened RS codes."""
     errs = len(err_loc) - 1

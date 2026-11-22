@@ -665,10 +665,6 @@ class WinTORPhy:
                 pieces.append(gap)
         return np.concatenate(pieces)
 
-    def render_silence(self, seconds: float) -> np.ndarray:
-        n = int(round(max(0.0, seconds) * self.config.sample_rate))
-        return np.zeros(n, dtype=np.float32)
-
     # ------------------------------------------------------------------
     # RX decoding
     # ------------------------------------------------------------------
@@ -1253,9 +1249,6 @@ class WinTORArqRunner:
 
     def queue_text(self, text: str) -> None:
         self._tx_text.extend(text.encode("utf-8", errors="replace"))
-
-    def queue_bytes(self, data: bytes) -> None:
-        self._tx_text.extend(data)
 
     @property
     def linked(self) -> bool:
@@ -2889,7 +2882,6 @@ def run_loopback_arq(
     max_cycles: int = 200,
     debug: bool = False,
     seed: int = 0,
-    initial_baud: int = 100,
     queue_qrt_after: bool = True,
 ) -> LoopbackArqResult:
     """Drive a full master+slave WinTOR session over an in-memory channel.

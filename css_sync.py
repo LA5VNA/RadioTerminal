@@ -163,17 +163,10 @@ class CssSyncSystem:
             if val is not None:
                 setattr(self, attr, type(getattr(self.__class__, attr, val))(val))
 
-    def get_name(self) -> str:
-        return self.name
-
     # ---- length-header helpers (nibble mapping, kept for backward compat) ----
 
     def symbols_per_byte(self) -> int:
         return 2
-
-    def encode_byte(self, b: int) -> List[int]:
-        bb = int(b) & 0xFF
-        return [(bb >> 4) & 0x0F, bb & 0x0F]
 
     def decode_symbols(self, s: List[int]) -> int:
         if s is None or len(s) < 2:
@@ -562,9 +555,6 @@ class CssSyncSystem:
             data_bytes.append(b)
 
         return data_bytes
-
-    def reset_tx(self):
-        pass
 
     def reset_rx(self):
         pass

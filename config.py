@@ -30,21 +30,7 @@ SAMPLES_PER_SYMBOL = int(round(SAMPLE_RATE / BAUD_RATE))
 AUDIO_BLOCK_SYMBOLS = 2
 BLOCK_SIZE = SAMPLES_PER_SYMBOL * AUDIO_BLOCK_SYMBOLS
 
-# Default sync system on startup
-SYNC_SYSTEM = "OLIVIA"
-TIMING_COARSE_ENABLE = True
-TIMING_COARSE_STEP = 6
-TIMING_COARSE_MIN_RMS = 0.00005
-TIMING_COARSE_COOLDOWN_SYMBOLS = 6
-TIMING_COARSE_TRIGGER_PEAK_RATIO = 2.5
-TIMING_COARSE_TRIGGER_CONF = 0.20
-TX_PILOT_2TONE_ENABLE = True
-TX_PILOT_2TONE_SYMBOLS = 3
-TX_PILOT_2TONE_GAP_S = 0.01
-TX_PILOT_2TONE_RAMP_S = 0.005
-
 # Olivia (fldigi-compatible profile): mode + signal geometry
-OLIVIA_MODE_ENABLED = True
 OLIVIA_SPEED_MODE = "8/250"          # "8/250" (standard) or "16/1000" (fast)
 OLIVIA_NUM_TONES = 8
 OLIVIA_BANDWIDTH_HZ = 250.0
@@ -54,7 +40,6 @@ OLIVIA_BAUD_RATE = 31.25
 OLIVIA_SAMPLE_RATE = SAMPLE_RATE
 OLIVIA_CENTER_FREQ = 1500.0
 OLIVIA_REVERSE = False
-OLIVIA_PHASE_SHIFT_ENABLED = True
 OLIVIA_RESAMPLER = "polyphase"
 OLIVIA_RESAMPLER_TAPS_PER_PHASE = 24
 
@@ -65,9 +50,7 @@ OLIVIA_TX_PILOT_TONE_S = 0.25
 OLIVIA_TX_PILOT_GAP_S = 0.02
 OLIVIA_TX_PILOT_RAMP_S = 0.01
 OLIVIA_TX_FADE_S = 0.01
-OLIVIA_TX_STREAM_BLOCK_SAMPLES_8K = 4096
 OLIVIA_TX_POST_SILENCE_S = 0.18
-OLIVIA_TX_PAD_BLOCKS = 4
 
 # Olivia RX
 OLIVIA_RX_REPLACE_CONTROL_WITH_SPACE = True
@@ -109,46 +92,6 @@ OLIVIA_AUDIO_QUEUE_MAX_BLOCKS = 600
 OLIVIA_8BIT_ENABLE = False
 OLIVIA_8BIT_USE_ESCAPE = False
 OLIVIA_NON_WALSH_FRAME_ENABLE = False
-OLIVIA_RS_FRAME_ENABLE = False
-OLIVIA_GOLAY_FRAME_ENABLE = False
-
-# Olivia per-FEC thresholds / lock behavior
-# lock_blocks=1 for all modes: HF fading makes consecutive good blocks unreliable
-OLIVIA_WALSH_SYNC_LOCK_BLOCKS = 1
-
-OLIVIA_GOLAY_PRELOCK_ASCII_MIN = 0.60
-OLIVIA_GOLAY_LOCKED_ASCII_MIN = 0.45
-OLIVIA_GOLAY_TAIL_ASCII_MIN = 0.60
-OLIVIA_GOLAY_SYNC_LOCK_BLOCKS = 1
-
-OLIVIA_VITERBI_SYNC_LOCK_BLOCKS = 1
-OLIVIA_VITERBI_PRELOCK_ASCII_MIN = 0.60
-OLIVIA_VITERBI_LOCKED_ASCII_MIN = 0.40
-OLIVIA_VITERBI_PRELOCK_PRINTABLE_MIN = 0.50
-OLIVIA_VITERBI_LOCKED_PRINTABLE_MIN = 0.35
-
-OLIVIA_RS_PRELOCK_ASCII_MIN = 0.70
-OLIVIA_RS_LOCKED_ASCII_MIN = 0.50
-OLIVIA_RS_SYNC_LOCK_BLOCKS = 1
-OLIVIA_RS_TAIL_MAX_BLOCKS = 6
-OLIVIA_RS_TAIL_MIN_REENCODE_MATCH = 0.25
-OLIVIA_RS_TAIL_MIN_PRINTABLE_RATIO = 0.60
-
-OLIVIA_BCH_SYNC_LOCK_BLOCKS = 1
-OLIVIA_BCH_PRELOCK_ASCII_MIN = 0.60
-OLIVIA_BCH_LOCKED_ASCII_MIN = 0.40
-
-OLIVIA_DEEP_SYNC_LOCK_BLOCKS = 1
-OLIVIA_DEEP_PRELOCK_ASCII_MIN = 0.55
-OLIVIA_DEEP_LOCKED_ASCII_MIN = 0.35
-
-OLIVIA_POLAR_SYNC_LOCK_BLOCKS = 1
-OLIVIA_POLAR_PRELOCK_ASCII_MIN = 0.60
-OLIVIA_POLAR_LOCKED_ASCII_MIN = 0.45
-
-OLIVIA_LDPC_SYNC_LOCK_BLOCKS = 1
-OLIVIA_LDPC_PRELOCK_ASCII_MIN = 0.60
-OLIVIA_LDPC_LOCKED_ASCII_MIN = 0.40
 
 # Olivia FEC plugin
 OLIVIA_FEC_NAME = "WALSH"
@@ -156,7 +99,6 @@ OLIVIA_FEC_MODULE = "fec_walsh"
 OLIVIA_FEC_CLASS = "WalshFecHandler"
 OLIVIA_FEC_KWARGS = {}
 OLIVIA_DEBUG = False
-OLIVIA_TIMESTAMP_ENABLE = False
 # Two-part Olivia-FEC RSID FALLBACK only (the fldigi-standard speed code followed by a
 # RadioTerminal-only ESCAPE+FEC secondary code). This path is used for WALSH and for a
 # non-WALSH FEC at an UNSUPPORTED speed. The secondary was sent ONCE, so a single marginal
@@ -167,9 +109,8 @@ OLIVIA_TIMESTAMP_ENABLE = False
 # non-WALSH FEC — they announce with the single combined speed+FEC code (combined_fec_variants
 # below) sent ONCE, so these two constants do not apply there anymore. They still drive the
 # fallback (WALSH, and non-WALSH at an unsupported speed). The speed code stays fldigi-interop.
-# UNUSED since Olivia WALSH sends only the plain fldigi speed code (read as WALSH on RX) and
-# the fallback sends ESCAPE+FEC once with no speed code. Removal is a separate, pending step.
-OLIVIA_RSID_FEC_REPEATS = 2          # no longer read by the transmitter
+# The repeat count is removed: it was unused since Olivia WALSH sends only the plain fldigi
+# speed code (read as WALSH on RX) and the fallback sends ESCAPE+FEC once with no speed code.
 OLIVIA_RSID_FEC_DEFER_MS = 12000     # RX defer; no Olivia RSID arrives without a FEC now
 # Per-FEC TUNING for Olivia (kwargs only). The (module, class) for each FEC come from the
 # shared FEC_DESCRIPTORS table; OLIVIA_FEC_PRESETS is BUILT from these two further down in
@@ -193,7 +134,6 @@ OLIVIA_SPEED_PRESETS = {
 }
 
 # CSS / HFCSS (chirp spread spectrum, LoRa-like)
-CSS_MODE_ENABLED = True
 CSS_SAMPLE_RATE = 48000
 CSS_CENTER_FREQ = 1500.0
 CSS_BANDWIDTH_HZ = 500.0   # Must stay <= 500 Hz for HF profile
@@ -386,8 +326,6 @@ CSS_RX_BPF_ORDER = 4
 CSS_RX_RETRY_TIMING_ENABLE = True
 CSS_RX_RETRY_TIMING_STEPS = 8
 CSS_RX_RETRY_FREQ_STEPS = 5
-# Backward-compatible legacy key (not used by new sync pipeline):
-CSS_PREAMBLE_SYMBOLS = [0, 127, 0, 127]
 # Reject any decoded length header above this. TX chunks every text to
 # CSS_TX_MAX_FRAME_CHARS (48) per frame = 192 payload symbols at SF6, 128 at
 # SF7 with Hamming, 168 at SF7 with Viterbi (measured by encoding;
@@ -400,7 +338,6 @@ CSS_PREAMBLE_SYMBOLS = [0, 127, 0, 127]
 CSS_MAX_PAYLOAD_SYMBOLS = 192
 
 # BitSchreiber (Hellschreiber-inspired OOK modem)
-BS_MODE_ENABLED = True
 BS_SAMPLE_RATE = 48000
 BS_CENTER_FREQ = 1500.0
 BS_PIXEL_MS = 5.0
@@ -426,7 +363,6 @@ BS_TIMING_OVERSAMPLE = 8
 # inter-frame noise floor is not under the operator's control.  Set to 0.0 to disable.
 BS_RX_MIN_LEN_CONF = 0.50
 BS_RX_WHILE_TX = False
-BS_RELEASE_RX_STREAM_DURING_TX = False
 BS_TX_REPEAT = 1
 BS_TX_REPEAT_GAP_S = 0.5
 BS_RX_DEDUP_WINDOW_S = 2.0
@@ -453,7 +389,6 @@ BS_RX_SYNC_HOLD_S = 5.0
 # about the transmitted signal changes.
 BS_RX_PROGRESS_INTERVAL_S = 1.0
 BS_FEC_TYPE = "VITERBI"  # "OOK" = no FEC, "RS" = RS(8,4), "VITERBI" = K=7 R=1/2
-BS_DEBUG = False
 BS_TIMESTAMP_ENABLE = False
 BS_AGC_ENABLE = True
 BS_AGC_TARGET_RMS = 0.15
@@ -462,15 +397,11 @@ BS_FILTER_BW_FACTOR = 1.0
 BS_INTERLEAVE_DEPTH = 8
 
 # Rattlegram (COFDM burst modem, ported from aicodix/rattlegram)
-RATTLEGRAM_MODE_ENABLED = True
 RATTLEGRAM_SAMPLE_RATE = 48000
 RATTLEGRAM_CENTER_FREQ = 1500.0
 RATTLEGRAM_BANDWIDTH_HZ = 1600.0
-RATTLEGRAM_CARRIER_OFFSET = 0
 RATTLEGRAM_TX_VOLUME = 0.8
 RATTLEGRAM_RX_WHILE_TX = False
-RATTLEGRAM_RELEASE_RX_STREAM_DURING_TX = True
-RATTLEGRAM_RX_STREAM_RELEASE_SETTLE_S = 0.12
 RATTLEGRAM_TX_REPEAT = 1
 RATTLEGRAM_TX_REPEAT_GAP_S = 0.5
 RATTLEGRAM_RX_DEDUP_WINDOW_S = 4.0
@@ -479,7 +410,6 @@ RATTLEGRAM_RX_AGC_ENABLE = True
 RATTLEGRAM_RX_AGC_TARGET_RMS = 0.15
 RATTLEGRAM_RX_AGC_MAX_GAIN = 100.0
 RATTLEGRAM_SC_THRESHOLD = 0.18
-RATTLEGRAM_ERASURE_CLIP = True
 RATTLEGRAM_CALL_SIGN = ""
 RATTLEGRAM_DEBUG = True
 RATTLEGRAM_TIMESTAMP_ENABLE = False
@@ -490,11 +420,9 @@ RATTLEGRAM_SOFT_COMBINE_TIMEOUT_S = 6.0
 # Separate mode with its own rghf_*.py modules; rattlegram_*.py is untouched and
 # the two are NOT wire-compatible.  Original Rattlegram author: Ahmet Inan
 # (aicodix), ported from an open source project on the internet.
-RGHF_MODE_ENABLED = True
 RGHF_SAMPLE_RATE = 48000
 RGHF_CENTER_FREQ = 1500.0
 RGHF_BANDWIDTH_HZ = 1600.0
-RGHF_CARRIER_OFFSET = 0
 RGHF_TX_VOLUME = 0.8
 RGHF_RX_WHILE_TX = False
 RGHF_TX_REPEAT = 1
@@ -514,7 +442,6 @@ RGHF_RX_AGC_MAX_GAIN = 100.0
 # sensitivity outright (the burst is simply never detected), lowering it
 # invites false syncs on noise.
 RGHF_SC_THRESHOLD = 0.18
-RGHF_ERASURE_CLIP = True
 RGHF_CALL_SIGN = ""
 RGHF_DEBUG = True
 RGHF_TIMESTAMP_ENABLE = False
@@ -541,7 +468,6 @@ RGHF_ERASURE_AMP_LO = 0.25
 # so RGHF and RGHFARQ never sync on each other's bursts.  Timing is WinTOR's
 # event-driven scheme, not a fixed time slot.  Original Rattlegram author:
 # Ahmet Inan (aicodix), ported from an open source project on the internet.
-RGHFARQ_MODE_ENABLED = True
 RGHFARQ_SAMPLE_RATE = 48000
 RGHFARQ_CENTER_FREQ = 1500.0
 RGHFARQ_BANDWIDTH_HZ = 1600.0
@@ -643,10 +569,8 @@ RGHFARQ_SOFT_COMBINE_MAX = 3
 # so two attempts at the SAME frame can never be further apart; anything
 # older belongs to an earlier exchange.
 RGHFARQ_SOFT_COMBINE_MAX_AGE_S = 35.0
-RGHFARQ_DEBUG = True
 
 # IFKP+ (incremental FSK, fldigi-inspired but narrower profile)
-IFKP_MODE_ENABLED = True
 IFKP_SAMPLE_RATE = 48000
 IFKP_CENTER_FREQ = 1500.0
 IFKP_BANDWIDTH_HZ = 250.0
@@ -794,67 +718,13 @@ IFKP_ACQ_CFO_RANGE_TONES = 1.5
 # (~0.46): the search fires on real signals yet still never runs on noise (so it cannot
 # starve the RX worker / drop audio blocks).
 IFKP_ACQ_CFO_TRIGGER_MIN_SCORE = 0.40
-# Early-abort policy: at each of these symbol counts, the running
-# average confidence is checked against the matching threshold.  If a
-# frame is still below threshold deep into collection, the acquisition
-# was almost certainly false and we abort to free the receiver for a
-# better acquisition rather than waste many seconds on garbage symbols.
-# The first checkpoint (32, 0.13) catches pure-noise locks fast (the
-# noise-floor confidence is around 0.05-0.10, so 0.13 is conservative
-# enough to let weak-but-real signals slip through).  Later checkpoints
-# (96, 0.18 and 256, 0.22) catch frames that started OK but drifted
-# into noise (e.g., a passing carrier that left mid-frame).  Strong
-# header (soft==hard) bypasses ALL checkpoints — that agreement on a
-# 16-bit count is conclusive evidence the acquisition is real.
-IFKP_RX_EARLY_ABORT_CHECKPOINTS = (
-    (32, 0.13),
-    (96, 0.18),
-    (256, 0.22),
-)
-# Backward-compat single-checkpoint keys (used when CHECKPOINTS list
-# isn't present, or as the first checkpoint).
-IFKP_RX_EARLY_ABORT_SYMBOLS = 32
-IFKP_RX_EARLY_ABORT_MIN_CONF = 0.13
-# Header-validation strictness:
-#   - When soft and hard target counts agree exactly: accept.
-#   - When they agree within IFKP_RX_HEADER_AGREE_TOL fraction: accept
-#     the smaller one (more conservative on frame length).
-#   - Otherwise (including "hard validation failed = -1"): reject the
-#     header and return to acquisition.  This stops the modem from
-#     latching onto huge soft-target values (e.g., 6960 symbols = 7-
-#     minute frames) when the underlying signal is in fact noise.
-#   - As an additional safety net, even agreeing soft+hard estimates
-#     are rejected if larger than IFKP_RX_HEADER_TRUSTED_MAX *unless*
-#     the acquisition score was strong (primary criterion).
-IFKP_RX_HEADER_AGREE_TOL = 0.10
-IFKP_RX_HEADER_TRUSTED_MAX = 2000
-# Per-frame symbol-timing tracking.  Every N symbols the demodulator
-# searches a small ± sample window around the expected symbol boundary
-# and shifts the buffer pointer to maximise the dominant tone energy.
-# This compensates for TX/RX sample-rate drift which would otherwise
-# accumulate over long frames (>500 symbols), causing late symbols to
-# decode with growing bit-error rates.  Typical drift is 100-500 ppm.
-# Set IFKP_RX_TIMING_TRACK_INTERVAL=0 to disable.
-IFKP_RX_TIMING_TRACK_INTERVAL = 8   # legacy forward-only tracker (now unused)
-IFKP_RX_TIMING_TRACK_MAX_SHIFT = 4  # legacy forward-only tracker (now unused)
-# Bidirectional early/late symbol-timing gate (replaces the forward-only
-# tracker above).  Continuously re-centres the symbol boundary against
+# Bidirectional early/late symbol-timing gate (replaces an earlier
+# forward-only tracker).  Continuously re-centres the symbol boundary against
 # TX/RX clock drift of EITHER polarity, ±1 sample per symbol, so long
 # frames no longer accumulate slip and fail CRC.  Also stabilises the
 # per-symbol phase the DBPSK signature overlay rides on.  Set ENABLE=False
-# to fall back to pure fixed-cadence sampling.  HYST is the fractional
-# energy improvement a ±1 shift must beat before it is applied (anti-jitter).
+# to fall back to pure fixed-cadence sampling.
 IFKP_RX_TIMING_GATE_ENABLE = True
-# HYST was 0.02, and at that value the gate never fired once: the early/late
-# probes sit +/-1 sample apart in a 3072-sample symbol, so the energy
-# difference a slow drift produces is far below 2 % of the peak and the gate
-# rejected every correction.  A long frame then slid until it was unreadable -
-# 611 characters take 590 s on IFKP, and half a symbol of slip over that is
-# only 50 ppm of clock difference between two sound cards.  At 0.0 the tracker
-# does its job: measured over the full 611-character frame it is CRC-clean at
-# 0, +/-20, +/-50 and +/-100 ppm, and still fails at 200 ppm.  Raise it again
-# only if a real receiver is seen dithering on a clean, centred signal.
-IFKP_RX_TIMING_GATE_HYST = 0.0
 # v128: the +/-1-sample gate above never measured anything - on a 3072-sample
 # symbol under the Kaiser window one sample changes the dominant tone's energy
 # by 0.00 (probe validation), so its estimate was noise with a
@@ -903,16 +773,6 @@ IFKP_AUDIO_QUEUE_MAX_BLOCKS = 600       # ~38 s of 64 ms blocks (was 300; real-r
 IFKP_PREVIEW_ENABLE = True
 # (IFKP_PREVIEW_MIN_INTERVAL_S, the v73-v159 wall-clock cap on the preview
 # rate, is retired in v160: a block is decoded once, nothing to rate-limit.)
-# Acquisition search-window width (in samples).  The original modem only
-# scanned the first symbol-period (N) of the buffer per attempt, which
-# meant a continuous transmission whose preamble landed mid-stream could
-# never be acquired at the correct offset (the modem would commit to the
-# first marginal score it saw at offset ≤ N, missing the real preamble
-# elsewhere in the buffer).  Widening this lets a single acquisition
-# attempt evaluate ~1 second of audio and pick the GLOBAL best preamble
-# match — typically the real one for off-grid transmissions.  Keep it at
-# (or above) IFKP_PREAMBLE_LEN * N so the entire preamble fits.
-IFKP_ACQ_SEARCH_WINDOW_SAMPLES = 48000  # 1 second at 48 kHz
 # Secondary, more permissive tone-confidence threshold.  When the PSK
 # fallback fails at the primary threshold, it retries automatically with
 # this looser one — fewer symbols become erasures, so more raw soft
@@ -925,14 +785,6 @@ IFKP_PSK_BADGE_HOLD_S = 10.0
 # without a CRC validation.  Lets the operator know when the last
 # message should be viewed with caution.
 IFKP_RELAXED_BADGE_HOLD_S = 10.0
-IFKP_PSK_PRESETS = {
-    "VIT_P34":  ("fec_viterbi_punctured",     None,              {"rate_num": 3, "rate_den": 4}),
-    "VIT_P56":  ("fec_viterbi_punctured",     None,              {"rate_num": 5, "rate_den": 6}),
-    "VIT_P78":  ("fec_viterbi_punctured",     None,              {"rate_num": 7, "rate_den": 8}),
-    "RAW":      (None,                        None,              {}),
-    "GOLAY":    ("fec_golay",                 "GolayFecHandler", {"repeat_blocks": 1}),
-    "RS":       ("fec_rs",                    "RSFecHandler",    {}),
-}
 
 # Audio / buffering
 AUDIO_QUEUE_MAX_BLOCKS = 50
@@ -1021,43 +873,11 @@ OLIVIA_RESAMPLE_CHUNK_8K = 4096
 QUEUE_GET_TIMEOUT_S = 0.1
 
 # RX sync / AFC / squelch
-MIN_SYNC_SCORE = 0.04
-BLIND_CFO_ENABLE = True
-BLIND_CFO_SAMPLES_NEEDED = 48000
-AFC_ENABLE = True
-AFC_MAX_HZ = 20.0
-AFC_MIN_SYNC_SCORE = MIN_SYNC_SCORE
-AFC_MIN_QUALITY = 0.10
-AFC_SMOOTHING = 0.7
-SCAN_STEP = 6
 SQUELCH_THRESHOLD = 0.0001
-SQUELCH_MODE = "HYBRID"
-SQUELCH_CORR_THRESHOLD = 0.12
-SQUELCH_CORR_MIN_CONF = 0.35
-SQUELCH_PEAK_RATIO = 1.07
-SQUELCH_PEAK_RATIO_RX = 1.02
-DEBUG_RX_EVENTS = False
-MAX_SILENCE_WAIT = 200
-MAX_SILENCE_RECEIVE = 300
-RX_GRACE_SYMBOLS = 12
-RX_EVENT_LOG_PERSIST = False
-INTERLEAVE_DEPTH = 32
-
-# Timing / framing constraints
-TIMING_ENABLE = True
-TIMING_SEARCH_SAMPLES = 24
-TIMING_MIN_CORR = 0.03
-TIMING_MIN_CONF = 0.15
-MODEM_MAX_LEN_FIELD = 100
-RX_HEADER_QUEUE_KEEP_SYMBOLS = 60
 
 # TX helper tones / CW
 TX_VIS_TONE_DURATION_S = 0.5
-TX_VIS_RAMP_S = 0.05
 TX_VIS_SILENCE_AFTER_S = 0.2
-PILOT_FREQ = 0.0
-PILOT_DURATION = 0.0
-PILOT_RAMP_MAX_S = 0.02
 CW_DEFAULT_WPM = 20
 CW_RAMP_S = 0.005
 CW_PRE_SILENCE_S = 0.5
@@ -1066,12 +886,10 @@ CW_POST_SILENCE_S = 0.2
 POST_TX_RX_MUTE = 0.15
 
 # FEC tuning
-FEC_TYPE_RS = "RS"
 FEC_DEEP_FAST_INTERLEAVE_DEPTH = 4
 FEC_DEEP_INTERLEAVE_DEPTH = 8
 FEC_BCH_INTERLEAVE_DEPTH = 3
 FEC_BCH_REPEAT_BLOCKS = 2
-FEC_ADAPTIVE_ENABLED = True
 FEC_SNR_THRESHOLD_WEAK = 10.0
 FEC_SNR_THRESHOLD_STRONG = 20.0
 FEC_TURBO_ITERATIONS_WEAK = 10
@@ -1082,16 +900,7 @@ FEC_LDPC_LLR_SCALE_WEAK = 7.0
 FEC_LDPC_LLR_SCALE_STRONG = None
 FEC_VITERBI_LLR_SCALE_WEAK = 6.0
 FEC_VITERBI_LLR_SCALE_STRONG = None
-FEC_INTERLEAVE_DEPTH_WEAK = None
 FEC_TURBO_ENHANCED_INTERLEAVE_DEPTH = 8
-
-# Protocol bytes
-MAX_TEXT_LEN = 400
-PROTOCOL_PREAMBLE_REPEATS = 4
-PROTOCOL_START_BYTE_RAW = 0xB4
-PROTOCOL_START_BYTE_RS = 0xC5
-PROTOCOL_CRC8_POLY = 0x07
-PROTOCOL_CRC8_INIT = 0x00
 
 # CAT/PTT defaults used by GUI
 DEFAULT_CAT_BAUD = 19200
@@ -1101,7 +910,6 @@ DEFAULT_PTT_BAUD = 19200
 DEFAULT_PTT_LINE = "rts"
 
 # FHSS classic (4-FSK, 21 channels, ~2 chars/sec)
-FHSS_MODE_ENABLED = True
 FHSS_SAMPLE_RATE = 48000
 FHSS_NUM_CHANNELS = 21
 FHSS_CHANNEL_SPACING = 100.0
@@ -1188,7 +996,6 @@ FHSS8_HEADER_REPEAT = 3
 FHSS8_MIN_DECODE_CONFIDENCE = 0.25
 
 # VGR4FSK — 4-FSK with triple FEC (Viterbi + Golay + Reed-Solomon), 50 baud
-VGR4FSK_MODE_ENABLED = True
 VGR4FSK_SAMPLE_RATE = 48000
 VGR4FSK_BAUD_RATE = 50
 VGR4FSK_CENTER_FREQ = 1500.0
@@ -1437,8 +1244,7 @@ VGR4FSK_DI_ILV_DEPTH = 32
 # and only while the CRC keeps failing.
 VGR4FSK_DI_EOS_TAIL_SEARCH_BITS = 1024
 
-# RTTY — Baudot FSK with AM-FEC (RS / Viterbi / DUAL), 45.45 baud
-RTTY_MODE_ENABLED = True
+# RTTY — Baudot FSK with FEC (RS / DUAL in the amplitude; VITERBI in the stop bit lengths since v177), 45.45 baud
 RTTY_SAMPLE_RATE = 44100
 RTTY_BAUD = 45.45
 RTTY_MARK_FREQ = 1585.0
@@ -1449,8 +1255,10 @@ RTTY_TX_VOLUME = 0.8
 RTTY_TX_PREAMBLE_S = 1.2
 RTTY_TX_POSTAMBLE_S = 0.4
 # TX only: FIGS again before a figure that follows a space in figures, so receivers with "unshift on space"
-# (fldigi) show '599 599', not '599 TOO'. VITERBI keeps today's payload unless RTTY_TX_FIGS_AFTER_SPACE_VITERBI
-# (more character errors with VITERBI on the channel bench, seeds 11-30, 25.10.2026)
+# (fldigi) show '599 599', not '599 TOO'. Since v177 VITERBI (stop bit edition) follows RTTY_TX_FIGS_AFTER_SPACE
+# too: rtty_modem.py _vp_modulate sets the VITERBI switch on itself, so RTTY_TX_FIGS_AFTER_SPACE_VITERBI has
+# no effect any more (before v177 it kept VITERBI's payload unchanged: more character errors with VITERBI on
+# the channel bench, seeds 11-30, 25.10.2026)
 RTTY_TX_FIGS_AFTER_SPACE = True
 RTTY_TX_FIGS_AFTER_SPACE_VITERBI = False
 # v164: RTTY gets the FHSS v136 receive queue - 600 blocks of 20 ms (12 s at
@@ -2170,7 +1978,6 @@ WINTOR_BAUD                 = 200      # 100 or 200 – frame baud
 WINTOR_PHY_VERSION          = "v2"     # "v1" (no preamble) or "v2" (preamble + matched filter)
 WINTOR_RX_SYNC_HOLD_S       = 5.0      # seconds to keep sync indicator visible after last event
 WINTOR_CRC_BADGE_HOLD_S     = 3.0      # seconds to show "[CRC OK]" badge after each decoded frame
-WINTOR_RX_WHILE_TX          = False    # mute RX during TX
 WINTOR_AUDIO_QUEUE_MAX_BLOCKS = 600    # v164: RX queue depth in 20 ms blocks (12 s; was a
                                        # hard-coded 200 = 4 s). ONE queue serves the whole
                                        # ARQ family (WinTOR, WinTOR-FEC, RGHFARQ).
@@ -2208,8 +2015,6 @@ WINTORFEC_SAMPLE_RATE       = 48000    # Hz – audio sample rate
 WINTORFEC_TX_VOLUME         = 1.0      # peak amplitude for TX audio
 WINTORFEC_BAUD              = 200      # 200 only – see note above
 WINTORFEC_RX_SYNC_HOLD_S    = 5.0      # seconds to keep sync indicator visible
-WINTORFEC_CRC_BADGE_HOLD_S  = 3.0      # seconds to show "[CRC OK]" badge
-WINTORFEC_RX_WHILE_TX       = False    # mute RX during TX
 
 # Decoder tuning. These are the knobs worth reaching for when a link
 # underperforms; the defaults were measured on an AWGN channel, which a real

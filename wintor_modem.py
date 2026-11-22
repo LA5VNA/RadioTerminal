@@ -331,12 +331,6 @@ class WinTORModem:
                 pass
             self._log(f"HARQ {'ENABLED' if cfg.harq_enabled else 'DISABLED'}")
 
-    def set_harq_max_combines(self, n: int) -> None:
-        """Adjust max combines per frame at runtime (≥1)."""
-        cfg = self.runner.phy.config
-        cfg.harq_max_combines = max(1, int(n))
-        self._log(f"HARQ max_combines = {cfg.harq_max_combines}")
-
     def harq_stats(self) -> dict:
         """Snapshot of HARQ counters. Returns empty dict if runner
         doesn't expose them (e.g., older builds, V1 PHY)."""

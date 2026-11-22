@@ -306,12 +306,6 @@ class IFKPProtocol:
         return self._parse_frame_prefix(decoded_bytes)
 
     # ------------------------------------------------------------------
-    # Optional DBPSK redundancy overlay (no-op when psk_overlay is None)
-    # ------------------------------------------------------------------
-    def has_psk_overlay(self) -> bool:
-        return self.psk_overlay is not None
-
-    # ------------------------------------------------------------------
     # PSK signature mode
     # ------------------------------------------------------------------
     # Fixed 8-byte signature frame:

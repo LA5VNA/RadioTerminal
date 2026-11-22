@@ -445,8 +445,7 @@ class CSSModem:
         return k, delta
 
     def _estimate_residual_cfo(self, chunk: np.ndarray, rx_freq_hz: float,
-                               cfo_hz: float, abs_start: int,
-                               detected_sym: int = 0) -> float:
+                               cfo_hz: float, abs_start: int) -> float:
         """Estimate residual CFO in Hz from the sub-bin offset of the dechirped FFT peak.
 
         The sub-bin interpolation delta directly represents the fractional-bin
@@ -531,79 +530,6 @@ class CSSModem:
             idx = k % M
             self._last_demod_mag = mag.astype(np.float32)
         return idx, conf
-
-    def _demod_symbol_corrected(self, chunk: np.ndarray, rx_freq_hz: float,
-                                cfo_hz: float = 0.0, abs_start: int = 0,
-                                bin_corr: "np.ndarray | None" = None) -> int:
-        """Demodulate with optional fractional-bin phase correction."""
-        x = np.asarray(chunk, dtype=np.float32)
-        N = self.samples_per_symbol
-        if len(x) != N:
-            if len(x) < N:
-                xx = np.zeros(N, dtype=np.float32)
-                xx[:len(x)] = x
-                x = xx
-            else:
-                x = x[:N]
-        z = x.astype(np.complex64)
-        if abs(cfo_hz) > 1e-12:
-            n = np.arange(N, dtype=np.float64) + float(abs_start)
-            z = z * np.exp(-1j * 2.0 * np.pi * float(cfo_hz) * n / self.sample_rate).astype(np.complex64)
-        de = z * np.conj(self._carrier_local_cached(rx_freq_hz)) * np.conj(self._up_chirp)
-        chips = de[::self.samples_per_chip]
-        M = self.symbol_count
-        if len(chips) < M:
-            cc = np.zeros(M, dtype=np.complex64)
-            cc[:len(chips)] = chips
-            chips = cc
-        elif len(chips) > M:
-            chips = chips[:M]
-        if bin_corr is not None:
-            chips = chips * bin_corr
-        X = np.fft.fft(chips, n=M)
-        mag = np.abs(X)
-        k = int(np.argmax(mag))
-        alpha = float(mag[(k - 1) % M])
-        beta = float(mag[k])
-        gamma = float(mag[(k + 1) % M])
-        denom = alpha - 2.0 * beta + gamma
-        if abs(denom) > 1e-12:
-            delta = 0.5 * (alpha - gamma) / denom
-            k = int(round(k + delta)) % M
-        if self._symbol_direction < 0:
-            return (-k) % M
-        return k % M
-
-    def _demod_symbol_full(self, chunk: np.ndarray, rx_freq_hz: float, cfo_hz: float = 0.0, abs_start: int = 0) -> tuple[int, complex]:
-        """Demodulate symbol returning (symbol_index, peak_fft_complex) for CFO tracking."""
-        x = np.asarray(chunk, dtype=np.float32)
-        N = self.samples_per_symbol
-        if len(x) != N:
-            if len(x) < N:
-                xx = np.zeros(N, dtype=np.float32)
-                xx[: len(x)] = x
-                x = xx
-            else:
-                x = x[:N]
-        z = x.astype(np.complex64)
-        if abs(cfo_hz) > 1e-12:
-            n = np.arange(N, dtype=np.float64) + float(abs_start)
-            z = z * np.exp(-1j * 2.0 * np.pi * float(cfo_hz) * n / self.sample_rate).astype(np.complex64)
-        de = z * np.conj(self._carrier_local_cached(rx_freq_hz)) * np.conj(self._up_chirp)
-        chips = de[:: self.samples_per_chip]
-        M = self.symbol_count
-        if len(chips) < M:
-            cc = np.zeros(M, dtype=np.complex64)
-            cc[: len(chips)] = chips
-            chips = cc
-        elif len(chips) > M:
-            chips = chips[:M]
-        X = np.fft.fft(chips, n=M)
-        idx = int(np.argmax(np.abs(X)) % M)
-        peak_val = complex(X[idx])
-        if self._symbol_direction < 0:
-            return (-idx) % M, peak_val
-        return idx % M, peak_val
 
     def _calibrate_symbol_direction(self) -> None:
         tests = [1, 5, max(1, self.symbol_count // 3)]
@@ -849,10 +775,6 @@ class CSSModem:
 
     def _preamble_ref(self, rx_freq_hz: float) -> np.ndarray:
         return self._up_chirp * self._carrier_local_cached(rx_freq_hz)
-
-    def _corr_energy(self, rx_seg: np.ndarray, ref: np.ndarray) -> tuple[complex, float]:
-        c = np.vdot(ref, np.asarray(rx_seg, dtype=np.complex64))
-        return c, float(np.abs(c) ** 2)
 
     def _find_preamble_candidates_fft(
         self, RX_F: np.ndarray, M_fft: int, L: int, hop: int, rx_freq_hz: float,
@@ -1126,22 +1048,6 @@ class CSSModem:
         if incoherent_mag < 1e-30:
             return 0.0
         return coherent_mag / incoherent_mag
-
-    def _verify_sync_word(self, rx: np.ndarray, start_after_preamble: int, f_cfo_hz: float, rx_freq_hz: float) -> bool:
-        N = self.samples_per_symbol
-        M = self.symbol_count
-        for i, expected in enumerate(self.sync_word):
-            off = int(start_after_preamble) + i * N
-            seg = rx[off : off + N]
-            if len(seg) < N:
-                return False
-            m = self._demod_symbol(seg, rx_freq_hz, cfo_hz=f_cfo_hz, abs_start=self._rx_buffer_abs_start + off)
-            exp = int(expected) % M
-            got = int(m) % M
-            d = min((got - exp) % M, (exp - got) % M)
-            if d > self._sync_symbol_tol:
-                return False
-        return True
 
     def _try_acquire(self, excludes: Optional[list] = None) -> Optional[dict]:
         """v158: the preamble search on the complex baseband around _rx_freq,
@@ -2108,7 +2014,7 @@ class CSSModem:
                     sym_conf > 0.3):
                 try:
                     residual_hz = self._estimate_residual_cfo(
-                        seg, self._rx_locked_freq, self._rx_cfo_hz, abs_seg, sym)
+                        seg, self._rx_locked_freq, self._rx_cfo_hz, abs_seg)
                     max_step = self.bandwidth_hz / float(self.symbol_count) * 0.3
                     residual_hz = max(-max_step, min(max_step, residual_hz))
                     old_cfo = self._rx_cfo_hz

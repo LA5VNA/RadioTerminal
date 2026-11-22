@@ -226,36 +226,6 @@ def _block_interleave(bits: List[int], block_size: int, depth: int = 8,
     return out
 
 
-def _block_deinterleave(bits: List[int], block_size: int) -> List[int]:
-    out: List[int] = []
-    perm = _build_perm(block_size, 8)
-    for start in range(0, len(bits), block_size):
-        chunk = bits[start:start + block_size]
-        if len(chunk) == block_size:
-            restored = [0] * block_size
-            for i in range(block_size):
-                restored[perm[i]] = chunk[i]
-            out.extend(restored)
-        else:
-            out.extend(chunk)
-    return out
-
-
-def _block_deinterleave_floats(vals: List[float], block_size: int) -> List[float]:
-    out: List[float] = []
-    perm = _build_perm(block_size, 8)
-    for start in range(0, len(vals), block_size):
-        chunk = vals[start:start + block_size]
-        if len(chunk) == block_size:
-            restored = [0.0] * block_size
-            for i in range(block_size):
-                restored[perm[i]] = chunk[i]
-            out.extend(restored)
-        else:
-            out.extend(chunk)
-    return out
-
-
 # ---------------------------------------------------------------------------
 #  Triple FEC encode/decode (Viterbi + Golay + RS)
 # ---------------------------------------------------------------------------
@@ -326,8 +296,7 @@ def _triple_fec_decode(
         np.fromiter(all_data_confs, dtype=np.float64, count=n_dib), 2)
 
     # De-interleave, vectorised: complete ilv_block-bit blocks are gathered
-    # through the inverse permutation; the tail passes through unchanged,
-    # exactly as _block_deinterleave does.
+    # through the inverse permutation; the tail passes through unchanged.
     perm = np.asarray(_build_perm(ilv_block, ilv_depth), dtype=np.intp)
     inv = np.empty_like(perm)
     inv[perm] = np.arange(len(perm), dtype=np.intp)
@@ -458,30 +427,6 @@ def _triple_fec_decode(
 # ---------------------------------------------------------------------------
 #  4-FSK demodulate helper
 # ---------------------------------------------------------------------------
-
-def _demodulate_symbol(
-    symbol: np.ndarray,
-    ref_sin: np.ndarray,
-    ref_cos: np.ndarray,
-    conf_floor: float,
-    conf_ceil: float,
-) -> tuple:
-    s = ref_sin @ symbol
-    c = ref_cos @ symbol
-    energies = np.sqrt(s ** 2 + c ** 2)
-    match = int(np.argmax(energies))
-    total = float(np.sum(energies)) + 1e-10
-    confidence = float(energies[match]) / total
-    if match == 0:
-        b1, b2 = 0, 0
-    elif match == 1:
-        b1, b2 = 0, 1
-    elif match == 2:
-        b1, b2 = 1, 1
-    else:
-        b1, b2 = 1, 0
-    return (b1, b2), max(conf_floor, min(conf_ceil, confidence)), energies
-
 
 # ===========================================================================
 #  VGR4FSKModem

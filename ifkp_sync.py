@@ -17,8 +17,6 @@ from __future__ import annotations
 import math
 from typing import List, Tuple
 
-import numpy as np
-
 
 def _gray_encode(n: int) -> int:
     return int(n ^ (n >> 1))
@@ -55,9 +53,6 @@ class IFKPSyncSystem:
         self.preamble_len = max(6, int(getattr(config_obj, "IFKP_PREAMBLE_LEN", 12) or 12))
         self.preamble_tones = self._build_preamble_tones(self.preamble_len)
 
-    def get_name(self) -> str:
-        return self.name
-
     def symbols_per_byte(self) -> int:
         return int(math.ceil(8.0 / float(self.bits_per_symbol)))
 
@@ -66,13 +61,6 @@ class IFKPSyncSystem:
 
     def get_first_tone_hz(self) -> float:
         return float(self.center_freq - (self.bandwidth_hz * 0.5))
-
-    def get_tone_freqs(self) -> np.ndarray:
-        f0 = self.get_first_tone_hz()
-        return np.asarray(
-            [f0 + i * self.tone_spacing_hz for i in range(self.num_tones)],
-            dtype=np.float64,
-        )
 
     def payload_start_prev_tone(self) -> int:
         return int(self.preamble_tones[-1]) if self.preamble_tones else 0
@@ -139,22 +127,6 @@ class IFKPSyncSystem:
             prev = t
         return out
 
-    def tones_to_symbols(self, tones: List[int], prev_tone: int) -> Tuple[List[int], List[float]]:
-        syms: List[int] = []
-        conf_scale: List[float] = []
-        prev = int(prev_tone) % self.num_tones
-        for t in tones or []:
-            s, c = self.tone_to_symbol(int(t), prev)
-            syms.append(s)
-            conf_scale.append(float(c))
-            prev = int(t) % self.num_tones
-        return syms, conf_scale
-
-
 def get_ifkp_sync_system(_name: str, config_obj):
     return IFKPSyncSystem(config_obj)
-
-
-def get_sync_system(name: str, config_obj):
-    return get_ifkp_sync_system(name, config_obj)
 

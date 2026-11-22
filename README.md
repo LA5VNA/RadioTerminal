@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v176 (13.11.2026)
+**Version:** v177 (22.11.2026)
 
 ---
 
@@ -47,7 +47,7 @@ preserved.
 | **Rattlegram-HF** | The same COFDM burst retuned for fading HF paths | Derived from Rattlegram by Ahmet Inan (aicodix); HF changes by LA5VNA |
 | **Rattlegram-HF-ARQ** | Rattlegram-HF with an acknowledged link layer — every frame is confirmed by the peer or sent again | Derived from Rattlegram by Ahmet Inan (aicodix); ARQ layer by LA5VNA |
 | **VGR4FSK** | 4-FSK with Viterbi/Golay/RS FEC; opt-in deep-interleave variant "DI" (v123, own RSID code 811) for fading paths | LA5VNA |
-| **RTTY** | 45.45-baud RTTY with AM-FEC (RS/Viterbi/DUAL); follows a standard fldigi RTTY RSID on receive | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
+| **RTTY** | 45.45-baud RTTY with FEC: RS and DUAL as AM-FEC, VITERBI in the stop bit lengths (plain RTTY on the air, v177); follows a standard fldigi RTTY RSID on receive | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
 | **LightFHSS** | Adaptive MFSK, 3-band hopping | LA5VNA |
 | **WinTOR** | PACTOR-1-derived ARQ mode | Wire format from the open PACTOR-1 spec (Hans-Peter Helfert DL6MAA, Ulrich Strate DF4KV); preamble + matched-filter V2 PHY by LA5VNA |
 | **WinTOR-FEC** | Forward-error-corrected WinTOR (tail-biting K=9 convolutional code, CRC-24, soft-decision list-Viterbi) | Same PACTOR-1-derived wire timing; FEC layer by LA5VNA |
@@ -58,7 +58,7 @@ before you rely on it: RadioTerminal **receives** the fldigi-standard primary
 codes, so a plain fldigi station announcing 45.45-baud RTTY (code 39) switches
 this receiver to RTTY and retunes it. RadioTerminal's own modes **transmit**
 project-specific extended codes (for example 820-822 for RTTY, which carry the
-AM-FEC variant), and fldigi does not recognise those — with FEC enabled the
+FEC variant), and fldigi does not recognise those — with RS or DUAL FEC the
 payload is not plain Baudot either, so announcing the standard code would only
 invite a decode fldigi cannot complete.
 
@@ -84,6 +84,9 @@ invite a decode fldigi cannot complete.
   lose a last K, Q, V, X, 2 or ?; each fix has a `config.py` switch
 - **RTTY sends where you click in the waterfall** (v174), as Olivia does: an RSID only
   moves the receiver, and with Lock TX on RTTY sends at 1500 Hz
+- **RTTY VITERBI as plain RTTY** (v177): VITERBI is sent with flat level at plain RTTY speed, and its
+  error correction rides in the stop bit lengths; a text under 83 Baudot codes is sent with no error
+  correction
 - **Debug logging** in the terminal window (maximal detail, including failures)
 - Default **1500 Hz centre frequency** for all modes (except the SS modes)
 - **ARQ connected sessions** (WinTOR, WinTOR-FEC, Rattlegram-HF-ARQ) — call sign

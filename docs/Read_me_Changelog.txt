@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v176
- Date    : 13.11.2026
+ Version : v177
+ Date    : 22.11.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -33,6 +33,41 @@
                   Strate (DF4KV).
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
+================================================================================
+ v177 (22.11.2026)   - RTTY VITERBI is now plain RTTY on the air: the error
+                       correction rides in the length of the stop bits.
+                       * VITERBI is sent as ordinary RTTY characters with flat
+                         level, at the speed of plain RTTY. The stop bit
+                         before each character lasts 1.5 bits plus or minus
+                         at most 0.067 bit; those small changes carry the
+                         error correction.
+                       * An ordinary RTTY receiver reads the text. Checked
+                         with fldigi 4.2.11 over a sound card loop, with a
+                         text of one frame: 0 character errors in the message
+                         on clean audio, and no sure loss against plain RTTY
+                         in simulated noise on two channel types.
+                       * A text under 83 Baudot codes goes out as plain RTTY
+                         with NO error correction, and the operator gets no
+                         notice of that. A longer text goes out in frames of
+                         83 to 255 codes.
+                       * The new VITERBI does NOT share error correction with
+                         v176 and older: they carried it as AM parity, and
+                         this version sends none. Whether a v176 station with
+                         VITERBI selected shows the text right has not been
+                         tested, so v176 and older should select plain RTTY
+                         (no FEC) to read the new VITERBI.
+                       * VITERBI now repeats FIGS after a space, as RS and
+                         DUAL do.
+                       * Plain RTTY with no FEC, RS and DUAL are unchanged.
+                       * Known limitations: a few extra characters (2 to 14
+                         in the test) can show after the end of a message.
+                         Tested on the air with a strong signal only.
+                       * Self-test: --selftest now accepts a program folder
+                         with both PDFs but no Read_me_Changelog.txt; one PDF
+                         alone still fails. lag_exe.bat stops when the two
+                         PDFs ship but Read_me_Changelog.txt is missing.
+                       * Code clean-up: unused functions, settings and
+                         commented-out lines removed; no change in behaviour.
 ================================================================================
  v176 (13.11.2026)   - FHSS and VGR4FSK "Send CW-ID" now sends Morse like
                        IFKP (no RSID, no data burst).

@@ -31,7 +31,7 @@ Note:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional, List, Iterator
+from typing import Optional, List
 
 import numpy as np
 import random
@@ -43,7 +43,7 @@ import copy
 
 import config
 from olivia_sync import OliviaSyncSystem, get_olivia_sync_system
-from olivia_sync_tones import build_tx_pilot_8k, tx_pilot_duration_s, tx_pilot_enabled
+from olivia_sync_tones import build_tx_pilot_8k, tx_pilot_duration_s
 from olivia_protocol import OliviaProtocol as _OliviaProtocol
 
 
@@ -529,10 +529,6 @@ class OliviaModem:
 
         return out
 
-    def _tx_pilot_enabled_for_fec(self) -> bool:
-        """Pilot is global and FEC-independent."""
-        return tx_pilot_enabled(self.config)
-
     def _build_tx_pilot_8k(self) -> np.ndarray:
         """
         Build fldigi-like 2-tone TX lead-in (low + high) at internal 8 kHz rate.
@@ -997,305 +993,6 @@ class OliviaModem:
                   f"audio_8k={w} samples, cf={self.tx_center_freq:.0f}Hz")
         return audio_out.astype(np.float32)
 
-    def estimate_tx_seconds(self, payload) -> float:
-        """
-        Fast TX duration estimate (seconds) without generating full audio.
-
-        The FEC can expand the payload a great deal, depending on which one is chosen.
-        This is used by the GUI countdown and to avoid "start TX" latency caused by
-        precomputing the entire buffer.
-        """
-        # 1) input -> bytes
-        if isinstance(payload, str):
-            data_bytes = [ord(c) & 0xFF for c in payload]
-        elif isinstance(payload, (bytes, bytearray)):
-            data_bytes = [int(b) & 0xFF for b in payload]
-        elif isinstance(payload, list):
-            data_bytes = [int(b) & 0xFF for b in payload]
-        else:
-            data_bytes = []
-
-        data_bytes = self._escape_encode_bytes(data_bytes)
-        if self._non_walsh_frame_enabled():
-            data_bytes = self._wrap_non_walsh_frame(data_bytes)
-
-        fec_tmp = getattr(self.proto, "fec_handler", None)
-        pad_blocks = int(getattr(fec_tmp, "tx_pad_blocks", 0))
-        if pad_blocks > 0 and data_bytes:
-            bpb_tmp = int(getattr(fec_tmp, "bytes_per_block", 3) or 3)
-            pad_byte = int(getattr(fec_tmp, "tx_pad_byte", 0x00)) & 0xFF
-            data_bytes = [pad_byte] * (pad_blocks * bpb_tmp) + data_bytes
-
-        bps = int(self.bits_per_symbol)
-        if bps <= 0:
-            return 0.0
-
-        fec = getattr(self.proto, "fec_handler", None)
-        bpb = int(getattr(fec, "bytes_per_block", bps) or bps)
-        spb = int(getattr(fec, "symbols_per_block", 64) or 64)
-        if bpb <= 0:
-            bpb = bps
-        if spb <= 0:
-            spb = 64
-
-        blocks = int(math.ceil(len(data_bytes) / float(bpb))) if data_bytes else 0
-        total_symbols = int(blocks) * int(spb)
-
-        # Each symbol yields SymbolSepar samples @ 8k, plus two extra hops to flush overlap-add.
-        hops = int(total_symbols) + 2
-        base_s = float(hops) * (float(self.symbol_hop) / float(self.int_sr))
-
-        # Add pilot lead-in time (if enabled) to match modulate()
-        if self._tx_pilot_enabled_for_fec():
-            base_s += float(tx_pilot_duration_s(self.config))
-
-        return base_s
-
-    def modulate_iter(self, payload, fec_type: str = "") -> Iterator[np.ndarray]:
-        """
-        Streaming TX generator.
-
-        Yields audio blocks at external sample rate (typically 48 kHz) to allow
-        near-immediate TX start without precomputing the entire audio buffer.
-        """
-        # 1) input -> bytes
-        if isinstance(payload, str):
-            data_bytes = [ord(c) & 0xFF for c in payload]
-        elif isinstance(payload, (bytes, bytearray)):
-            data_bytes = [int(b) & 0xFF for b in payload]
-        elif isinstance(payload, list):
-            data_bytes = [int(b) & 0xFF for b in payload]
-        else:
-            data_bytes = []
-
-        data_bytes = self._escape_encode_bytes(data_bytes)
-        if self._non_walsh_frame_enabled():
-            data_bytes = self._wrap_non_walsh_frame(data_bytes)
-
-        fec_tmp = getattr(self.proto, "fec_handler", None)
-        pad_blocks = int(getattr(fec_tmp, "tx_pad_blocks", 0))
-        if pad_blocks > 0 and data_bytes:
-            bpb_tmp = int(getattr(fec_tmp, "bytes_per_block", 3) or 3)
-            pad_byte = int(getattr(fec_tmp, "tx_pad_byte", 0x00)) & 0xFF
-            data_bytes = [pad_byte] * (pad_blocks * bpb_tmp) + data_bytes
-
-        bps = int(self.bits_per_symbol)
-        if bps <= 0:
-            return
-
-        fec = getattr(self.proto, "fec_handler", None)
-        if fec is None:
-            # Fallback: keep behavior, but lose streaming advantage
-            full = self.modulate(payload, fec_type=fec_type)
-            if full.size:
-                yield full
-            return
-
-        # FEC block framing (bytes per block depends on selected FEC)
-        bpb = int(getattr(fec, "bytes_per_block", bps) or bps)
-        if bpb <= 0:
-            bpb = bps
-
-        # volume at 8k (matches offline path)
-        tx_vol = float(self.config.OLIVIA_TX_VOLUME)
-
-        # Streaming resampling:
-        # Use a stateful causal FIR filter on the upsampled stream (x_up), chunk-by-chunk.
-        #
-        # Rationale:
-        # - Avoids the long "precompute all audio" delay
-        # - Preserves waveform integrity (only adds a tiny constant delay), which is safer
-        #   for decode than an ad-hoc polyphase streaming implementation.
-        use_stream_resample = (self.ext_sr != self.int_sr)
-        up = down = 1
-        if use_stream_resample:
-            try:
-                from fractions import Fraction
-                frac = Fraction(float(self.ext_sr) / float(self.int_sr)).limit_denominator(640)
-                up = int(frac.numerator)
-                down = int(frac.denominator)
-                if up <= 0 or down <= 0:
-                    use_stream_resample = False
-            except Exception:
-                use_stream_resample = False
-        h = None
-        taps_len = 0
-        xup_state = None  # type: ignore[assignment]
-        xup_state_len = 0
-        if use_stream_resample:
-            try:
-                import math as _math
-                # Reduce by gcd
-                g = _math.gcd(int(up), int(down))
-                up //= g
-                down //= g
-                max_rate = max(int(up), int(down))
-                cutoff = 0.5 / float(max_rate)
-
-                tpp = int(config.OLIVIA_RESAMPLER_TAPS_PER_PHASE)
-                tpp = max(8, min(64, tpp))
-                taps_len = int(tpp) * int(max_rate) * 2 + 1
-                half = taps_len // 2
-
-                n = np.arange(-half, half + 1, dtype=np.float32)
-                hh = (2.0 * cutoff) * np.sinc(2.0 * cutoff * n)
-                ww = 0.5 - 0.5 * np.cos(
-                    2.0
-                    * np.pi
-                    * (np.arange(taps_len, dtype=np.float32) / float(taps_len - 1))
-                )
-                hh = (hh * ww).astype(np.float32)
-                hh /= float(np.sum(hh) + 1e-12)
-                h = hh.astype(np.float32, copy=False)
-                xup_state_len = max(0, int(taps_len) - 1)
-                xup_state = np.zeros(int(xup_state_len), dtype=np.float32)
-            except Exception:
-                use_stream_resample = False
-                h = None
-                taps_len = 0
-                xup_state = None
-                xup_state_len = 0
-
-        # Fade-in (click reduction). Fade-out is intentionally omitted in streaming mode.
-        fade_s = float(self.config.OLIVIA_TX_FADE_S)
-        fade_n = int(round(fade_s * float(self.ext_sr))) if self.ext_sr > 0 else 0
-        fade_i = 0
-
-        def apply_fade_in(y: np.ndarray) -> np.ndarray:
-            nonlocal fade_i
-            if fade_n > 1 and fade_i < fade_n and y.size > 0:
-                n = min(int(fade_n - fade_i), int(y.size))
-                ramp = np.linspace(
-                    float(fade_i) / float(fade_n),
-                    float(fade_i + n) / float(fade_n),
-                    n,
-                    endpoint=False,
-                    dtype=np.float32,
-                )
-                y = y.astype(np.float32, copy=False)
-                y[:n] *= ramp
-                fade_i += n
-            return y
-
-        pending_8k = np.zeros(0, dtype=np.float32)
-
-        # We resample in reasonably large blocks for efficiency and stable boundaries.
-        block_len_in = int(self.config.OLIVIA_TX_STREAM_BLOCK_SAMPLES_8K)
-        if block_len_in < 512:
-            block_len_in = 512
-
-        def emit_resampled_blocks(final_flush: bool = False, force: bool = False) -> Iterator[np.ndarray]:
-            nonlocal pending_8k, xup_state
-            if not use_stream_resample or h is None or xup_state is None:
-                return
-
-            if final_flush and xup_state_len > 0:
-                import math as _math
-                # Feed enough 8k zeros so the FIR can ring down smoothly.
-                tail_in = int(_math.ceil(float(xup_state_len) / float(max(1, int(up)))))
-                if tail_in > 0:
-                    pending_8k = np.concatenate((pending_8k, np.zeros(int(tail_in), dtype=np.float32)))
-
-            while True:
-                if pending_8k.size <= 0:
-                    break
-                if (not final_flush) and (not force) and pending_8k.size < int(block_len_in):
-                    break
-
-                blk = int(min(int(block_len_in), int(pending_8k.size)))
-                x_in = pending_8k[:blk].astype(np.float32, copy=False)
-
-                # Upsample by inserting zeros
-                x_up = np.zeros(int(x_in.size) * int(up), dtype=np.float32)
-                x_up[:: int(up)] = x_in
-
-                # Stateful causal FIR on x_up
-                if xup_state_len > 0:
-                    x_ext = np.concatenate((xup_state, x_up)).astype(np.float32, copy=False)
-                else:
-                    x_ext = x_up
-                y_full = np.convolve(x_ext, h, mode="full").astype(np.float32, copy=False)
-                y_ext = y_full[: x_ext.shape[0]]  # causal FIR output length == len(x_ext)
-                y_chunk = y_ext[int(xup_state_len) : int(xup_state_len) + int(x_up.shape[0])]
-
-                if xup_state_len > 0:
-                    xup_state = x_ext[-xup_state_len:].astype(np.float32, copy=False)
-
-                # Downsample
-                y = y_chunk[:: int(down)].astype(np.float32, copy=False)
-                y = apply_fade_in(y)
-                if y.size:
-                    yield y
-
-                pending_8k = pending_8k[blk:].astype(np.float32, copy=False)
-
-        # Pilot lead-in before data (streaming-safe)
-        pilot_8k = self._build_tx_pilot_8k()
-        if pilot_8k.size:
-            pilot_8k = pilot_8k.astype(np.float32, copy=False) * tx_vol
-            if self.ext_sr == self.int_sr:
-                y = apply_fade_in(pilot_8k)
-                if y.size:
-                    yield y.astype(np.float32, copy=False)
-            else:
-                if use_stream_resample and h is not None:
-                    pending_8k = np.concatenate((pending_8k, pilot_8k)).astype(np.float32, copy=False)
-                    for seg in emit_resampled_blocks(final_flush=False, force=True):
-                        yield seg.astype(np.float32, copy=False)
-                else:
-                    y = self._resample(pilot_8k, in_sr=self.int_sr, out_sr=self.ext_sr)
-                    y = apply_fade_in(y)
-                    if y.size:
-                        yield y.astype(np.float32, copy=False)
-
-        # Encode + modulate FEC blocks -> symbol stream
-        for i in range(0, len(data_bytes), bpb):
-            in_block = data_bytes[i : i + bpb]
-            syms = fec.encode_bytes(in_block)
-            if not syms:
-                continue
-            for s in syms:
-                self.tx.send(int(s))
-                chunk_8k = self.tx.output().astype(np.float32, copy=False)
-                chunk_8k *= tx_vol
-
-                if self.ext_sr == self.int_sr:
-                    y = chunk_8k
-                else:
-                    if use_stream_resample and h is not None:
-                        pending_8k = np.concatenate((pending_8k, chunk_8k)).astype(np.float32, copy=False)
-                        for seg in emit_resampled_blocks(final_flush=False, force=False):
-                            yield seg.astype(np.float32, copy=False)
-                        continue
-                    # Fallback: resample per-chunk (slower; may create edge effects, but used only if needed)
-                    y = self._resample(chunk_8k, in_sr=self.int_sr, out_sr=self.ext_sr)
-
-                y = apply_fade_in(y)
-                if y.size:
-                    yield y.astype(np.float32, copy=False)
-
-        # Flush the overlap-add tail (2 * SymbolSepar = SymbolLen)
-        for _ in range(2):
-            chunk_8k = self.tx.output().astype(np.float32, copy=False)
-            chunk_8k *= tx_vol
-            if self.ext_sr == self.int_sr:
-                y = chunk_8k
-            else:
-                if use_stream_resample and h is not None:
-                    pending_8k = np.concatenate((pending_8k, chunk_8k)).astype(np.float32, copy=False)
-                    for seg in emit_resampled_blocks(final_flush=False, force=False):
-                        yield seg.astype(np.float32, copy=False)
-                    continue
-                y = self._resample(chunk_8k, in_sr=self.int_sr, out_sr=self.ext_sr)
-            y = apply_fade_in(y)
-            if y.size:
-                yield y.astype(np.float32, copy=False)
-
-        # Final flush for streaming resampler
-        if use_stream_resample and h is not None:
-            for seg in emit_resampled_blocks(final_flush=True):
-                yield seg.astype(np.float32, copy=False)
-
     def _demod_symbol(self, chunk_8k: np.ndarray) -> int:
         """
         Simple FFT-tuned hard decoder for one symbol (512 samples).
@@ -1686,15 +1383,6 @@ class OliviaModem:
         if total <= 0:
             return 0.0
         return float(good) / float(total)
-
-    def _is_walsh_olivia_mode(self, fec_name: str) -> bool:
-        if str(fec_name).strip().lower() not in ("walsh", "olivia_walsh", "walsh_fec", "fec_walsh"):
-            return False
-        try:
-            sname = str(getattr(self.sync_system, "get_name", lambda: "")()).strip().lower()
-        except Exception:
-            sname = ""
-        return sname == "olivia"
 
     @staticmethod
     def _walsh_char_class(ch: str) -> str:

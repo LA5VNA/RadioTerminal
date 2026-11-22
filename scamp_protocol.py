@@ -190,9 +190,6 @@ def _is_data_code(x: int) -> bool:
 def _res_code_bits_set(x: int) -> bool:
     return (x & 0x03C) == 0x03C
 
-def _is_res_code(x: int) -> bool:
-    return _res_code_bits_set(x) and (not _is_data_code(x))
-
 def _code_word_to_bytes(code: int) -> List[int]:
     """
     Decode 12-bit code to 1-2 bytes (0-255).
@@ -587,32 +584,6 @@ class ScampProtocol:
                 self._add_frame_rep(SCAMP_SYNC_CODEWORD, 1)
                 sc.trans_state = SCAMP_TRANS_STATE_TRANS
                 sc.duplicate_code = 0xFFFF
-
-    def send_byte_raw(self, b: int, max_frames: int = 100) -> List[int]:
-        """
-        Send a single raw byte (0..255) without text normalization.
-        This forces the SCAMP 'data code' path (0xF00 | byte).
-        """
-        sc = self.sc
-        sc.frames = []
-        sc.frames_num_max = int(max_frames)
-
-        bb = int(b) & 0xFF
-
-        # Flush pending 6-bit half-code if any
-        if sc.trans_state == SCAMP_TRANS_STATE_WAIT_CHAR:
-            self._send_code(sc.code_word, 1)
-            sc.trans_state = SCAMP_TRANS_STATE_TRANS
-
-        # Start sequence if idle
-        if sc.trans_state == SCAMP_TRANS_STATE_IDLE:
-            self._send_start()
-
-        sc.code_word = 0xF00 | bb
-        self._send_code(sc.code_word, 1)
-        sc.trans_state = SCAMP_TRANS_STATE_TRANS
-        return sc.frames
-
 
     def send_char(self, c: int, max_frames: int = 100) -> List[int]:
         """

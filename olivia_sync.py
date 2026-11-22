@@ -48,9 +48,6 @@ class OliviaSyncSystem:
 
         self.freqs = self.get_freqs()
 
-    def get_name(self) -> str:
-        return "Olivia"
-
     def symbols_per_byte(self) -> int:
         return (8 + self.bits_per_symbol - 1) // self.bits_per_symbol
 
@@ -75,31 +72,12 @@ class OliviaSyncSystem:
             vals = [float(first + i * step) for i in range(int(self.num_tones))]
         return np.asarray(vals, dtype=np.float32)
 
-    def get_fft_size(self) -> int:
-        # Keep simple/explicit default for Olivia path.
-        return int(self.config.OLIVIA_RX_FFT_SIZE)
-
     def firstcarrier_bin_index(self, symbol_len: int) -> int:
         return int((float(symbol_len) / 16.0) * (self.get_first_tone_hz() / 500.0) + 1.0)
-
-    def reset_tx(self):
-        """Reset TX state."""
-        return None
 
     def reset_rx(self):
         """Reset RX state."""
         return None
-
-    def encode_byte(self, b: int) -> List[int]:
-        b &= 0xFF
-        bps = self.bits_per_symbol
-        mask = (1 << bps) - 1
-        spb = self.symbols_per_byte()
-        syms: List[int] = []
-        for i in range(spb):
-            shift = (spb - 1 - i) * bps
-            syms.append(self._binary_to_gray((b >> shift) & mask))
-        return syms
 
     def decode_symbols(self, s: List[int]) -> int:
         bps = self.bits_per_symbol
@@ -111,10 +89,6 @@ class OliviaSyncSystem:
         for i in range(spb):
             val = (val << bps) | (self._gray_to_binary(s[i] & mask))
         return val & 0xFF
-
-    def _binary_to_gray(self, n: int) -> int:
-        mask = (1 << self.bits_per_symbol) - 1
-        return (n ^ (n >> 1)) & mask
 
     def _gray_to_binary(self, gray: int) -> int:
         mask = (1 << self.bits_per_symbol) - 1
@@ -129,7 +103,3 @@ class OliviaSyncSystem:
 def get_olivia_sync_system(_name: str, config):
     return OliviaSyncSystem(config)
 
-
-def get_sync_system(name: str, config):
-    # Alias used by sync-system loader.
-    return get_olivia_sync_system(name, config)

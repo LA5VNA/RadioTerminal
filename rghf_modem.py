@@ -264,11 +264,6 @@ def _xor_be_bit(buf: bytearray, pos: int, val: int) -> None:
     buf[pos // 8] ^= (val & 1) << (7 - pos % 8)
 
 
-def _set_le_bit(buf: bytearray, pos: int, val: int) -> None:
-    mask = 1 << (pos % 8)
-    buf[pos // 8] = (buf[pos // 8] & ~mask) | ((val & 1) << (pos % 8))
-
-
 def _get_le_bit(buf: bytes | bytearray, pos: int) -> int:
     return (buf[pos // 8] >> (pos % 8)) & 1
 
@@ -329,12 +324,6 @@ class _CRC:
         for i in range(8):
             self._feed_byte((data >> (8 * i)) & 0xFF)
         return self._crc
-
-    def feed_bytes(self, data: bytes | bytearray) -> int:
-        for b in data:
-            self._feed_byte(b)
-        return self._crc
-
 
 def _crc16(poly: int = 0xA8F4) -> _CRC:
     return _CRC(poly, 16)
@@ -433,22 +422,6 @@ def _base37_decode(val: int, length: int = 9) -> str:
 
 _RCP_SQRT2 = 1.0 / math.sqrt(2.0)
 _QPSK_DIST = 2.0 * _RCP_SQRT2
-
-
-def _qpsk_map(b0: int, b1: int) -> complex:
-    return _RCP_SQRT2 * complex(b0, b1)
-
-
-def _qpsk_hard(c: complex) -> Tuple[int, int]:
-    return (-1 if c.real < 0 else 1, -1 if c.imag < 0 else 1)
-
-
-def _qpsk_soft(c: complex, precision: float) -> Tuple[float, float]:
-    s = _QPSK_DIST * precision
-    return (
-        max(-127.0, min(127.0, round(c.real * s))),
-        max(-127.0, min(127.0, round(c.imag * s))),
-    )
 
 
 def _bpsk_soft(c: complex, precision: float) -> float:
@@ -751,16 +724,6 @@ def _polar_init_pairs(message: list[int], frozen: np.ndarray, length: int) -> np
     return cw
 
 
-class _PolarEnc:
-    """Non-systematic polar encoder matching CODE::PolarEncoder<int8_t>."""
-
-    def encode(self, message: list[int], frozen: np.ndarray, level: int) -> list[int]:
-        length = 1 << level
-        cw = _polar_init_pairs(message, frozen, length)
-        _polar_butterfly(cw, length)
-        return cw.tolist()
-
-
 class _PolarSysEnc:
     """Systematic polar encoder matching CODE::PolarSysEnc<int8_t>."""
 
@@ -819,13 +782,6 @@ class _PolarSCDecoder:
 
     def __init__(self):
         self._frozen_cache: dict[int, np.ndarray] = {}
-
-    def _get_frozen_mask(self, frozen: np.ndarray, length: int) -> np.ndarray:
-        key = id(frozen)
-        if key not in self._frozen_cache or len(self._frozen_cache[key]) != length:
-            mask = np.array([_is_frozen(frozen, i) for i in range(length)], dtype=bool)
-            self._frozen_cache[key] = mask
-        return self._frozen_cache[key]
 
     def decode(self, soft_input: list[float], frozen: np.ndarray, level: int) -> list[int]:
         length = 1 << level
@@ -947,159 +903,6 @@ def _improve_papr(freq: np.ndarray, symbol_length: int) -> np.ndarray:
 #  Schmidl-Cox correlator (schmidl_cox.hh port)
 # =====================================================================
 
-class _SchmidlCoxCorrelator:
-    """Streaming Schmidl-Cox correlator for OFDM sync detection."""
-
-    def __init__(self, cor_sequence: np.ndarray, symbol_len: int, guard_len: int,
-                 search_pos: int):
-        self.symbol_len = symbol_len
-        self.guard_len = guard_len
-        self.search_pos = search_pos
-        self.half_sym = symbol_len // 2
-
-        kern = np.fft.fft(cor_sequence[:self.half_sym])
-        self._kern = np.conj(kern) / self.half_sym
-
-        match_len = guard_len | 1
-        self._match_del = (match_len - 1) // 2
-        self._match_len = match_len
-
-        self._lo_thr = 0.17 * match_len
-        self._hi_thr = 0.19 * match_len
-
-        self.symbol_pos = 0
-        self.cfo_rad = 0.0
-        self.frac_cfo = 0.0
-
-        self._cor_buf = np.zeros(symbol_len, dtype=np.complex128)
-        self._pwr_buf = np.zeros(2 * symbol_len, dtype=np.float64)
-        self._match_buf = np.zeros(match_len, dtype=np.float64)
-        self._phase_buf = np.zeros(self._match_del + 1, dtype=np.float64)
-        self._cor_idx = 0
-        self._pwr_idx = 0
-        self._match_idx = 0
-        self._phase_idx = 0
-
-        self._cor_sum = 0.0 + 0.0j
-        self._pwr_sum = 0.0
-        self._match_sum = 0.0
-
-        self._collecting = False
-        self._was_collecting = False
-        self._timing_max = 0.0
-        self._phase_max = 0.0
-        self._index_max = 0
-
-    def process_block(self, buf: np.ndarray, buf_offset: int) -> bool:
-        sp = self.search_pos
-        sl = self.symbol_len
-
-        s1 = buf[buf_offset + sp + sl]
-        s2 = buf[buf_offset + sp + 2 * sl]
-        new_cor = s1 * np.conj(s2)
-        old_cor = self._cor_buf[self._cor_idx]
-        self._cor_buf[self._cor_idx] = new_cor
-        self._cor_idx = (self._cor_idx + 1) % sl
-        self._cor_sum += new_cor - old_cor
-        P = self._cor_sum
-
-        new_pwr = float(np.abs(s2) ** 2)
-        old_pwr = self._pwr_buf[self._pwr_idx]
-        self._pwr_buf[self._pwr_idx] = new_pwr
-        self._pwr_idx = (self._pwr_idx + 1) % (2 * sl)
-        self._pwr_sum += new_pwr - old_pwr
-        R = max(0.5 * self._pwr_sum, 0.00001 * sl)
-
-        P_norm = float(np.abs(P) ** 2)
-        new_match = P_norm / (R * R)
-        old_match = self._match_buf[self._match_idx]
-        self._match_buf[self._match_idx] = new_match
-        self._match_idx = (self._match_idx + 1) % self._match_len
-        self._match_sum += new_match - old_match
-        timing = self._match_sum
-
-        phase_val = float(np.angle(P))
-        if len(self._phase_buf) > 0:
-            delayed_phase = self._phase_buf[self._phase_idx % len(self._phase_buf)]
-            self._phase_buf[self._phase_idx % len(self._phase_buf)] = phase_val
-            self._phase_idx += 1
-        else:
-            delayed_phase = phase_val
-
-        collect = timing > self._lo_thr if not self._collecting else timing > self._lo_thr * 0.9
-        if timing > self._hi_thr:
-            self._collecting = True
-        if not collect:
-            self._collecting = False
-
-        process = self._was_collecting and not self._collecting
-        self._was_collecting = self._collecting
-
-        if not collect and not process:
-            return False
-
-        if self._timing_max < timing:
-            self._timing_max = timing
-            self._phase_max = delayed_phase
-            self._index_max = self._match_del
-        elif self._index_max < sl + self.guard_len + self._match_del:
-            self._index_max += 1
-
-        if not process:
-            return False
-
-        self.frac_cfo = self._phase_max / sl
-
-        sym_pos = sp - self._index_max
-        self._index_max = 0
-        self._timing_max = 0.0
-
-        osc_phase = 0.0
-        half = self.half_sym
-        tmp1 = np.zeros(half, dtype=np.complex128)
-        for i in range(half):
-            osc = np.exp(1j * osc_phase)
-            osc_phase += self.frac_cfo
-            tmp1[i] = buf[buf_offset + i + sym_pos + sl] * osc
-
-        tmp0 = np.fft.fft(tmp1)
-
-        min_pwr = float(np.mean(np.abs(tmp0) ** 2))
-        tmp1_demod = np.zeros(half, dtype=np.complex128)
-        for i in range(half):
-            prev_i = (i - 1 + half) % half
-            cn = tmp0[i]
-            cp = tmp0[prev_i]
-            if np.abs(cn) ** 2 > min_pwr and np.abs(cp) ** 2 > min_pwr:
-                cons = cn / cp
-                if np.abs(cons) ** 2 < 4:
-                    tmp1_demod[i] = cons
-        tmp0_corr = np.fft.fft(tmp1_demod)
-        tmp0_corr *= self._kern
-        tmp1_result = np.fft.ifft(tmp0_corr)
-
-        powers = np.abs(tmp1_result) ** 2
-        shift = int(np.argmax(powers))
-        peak = powers[shift]
-        sorted_pwr = np.sort(powers)
-        next_peak = sorted_pwr[-2] if len(sorted_pwr) > 1 else 0.0
-
-        if peak <= next_peak * 4:
-            return False
-
-        pos_err = round(np.angle(tmp1_result[shift]) * half / (2 * np.pi))
-        if abs(pos_err) > self.guard_len // 2:
-            return False
-        sym_pos -= pos_err
-
-        self.cfo_rad = shift * (2 * np.pi / half) - self.frac_cfo
-        if self.cfo_rad >= np.pi:
-            self.cfo_rad -= 2 * np.pi
-
-        self.symbol_pos = sym_pos
-        return True
-
-
 # =====================================================================
 #  RGHFEncoder
 # =====================================================================
@@ -1126,7 +929,7 @@ class RGHFEncoder:
         self._guard = np.zeros(self._guard_length, dtype=np.complex128)
 
     def configure(self, payload: bytes, call_sign: str = "",
-                  carrier_frequency: int = 1500, noise_symbols: int = 0) -> None:
+                  carrier_frequency: int = 1500) -> None:
         plen = len(payload)
         if plen == 0:
             self._operation_mode = 0
@@ -1700,15 +1503,6 @@ class RGHFDecoder:
         cfo_hz = self._staged_cfo_rad * (self._rate / (2 * np.pi))
         call = _base37_decode(self._staged_call)
         return (cfo_hz, self._staged_mode, call)
-
-    def _build_cor_sequence(self) -> np.ndarray:
-        half = self._half_sym
-        seq = _MLS(self._cor_poly)
-        freq = np.zeros(half, dtype=np.complex128)
-        for i in range(_COR_SEQ_LEN):
-            idx = (i + _COR_SEQ_OFF // 2 + half) % half
-            freq[idx] = _nrz(seq())
-        return freq
 
     @staticmethod
     def _differential(curr: np.ndarray, prev: np.ndarray) -> np.ndarray:

@@ -126,23 +126,6 @@ class RTTYProtocol:
         self._data_chars, self._pad_chars, self._chars_per_block = \
             get_fec_block_params(self.fec_mode)
 
-    def set_fec_mode(self, fec_mode: str):
-        self.fec_mode = fec_mode.upper()
-        self._data_chars, self._pad_chars, self._chars_per_block = \
-            get_fec_block_params(self.fec_mode)
-
-    @property
-    def data_chars(self) -> int:
-        return self._data_chars
-
-    @property
-    def pad_chars(self) -> int:
-        return self._pad_chars
-
-    @property
-    def chars_per_block(self) -> int:
-        return self._chars_per_block
-
     # ------------------------------------------------------------------ TX
     def text_to_baudot(self, text: str) -> List[int]:
         """Convert text to Baudot codes with shift tracking and block padding."""

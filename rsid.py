@@ -980,12 +980,6 @@ class RSIDReceiver:
     def set_center_freq(self, freq: float):
         self._decoder.set_center_freq(freq)
 
-    def set_input_sr(self, sr: float):
-        self._decoder.input_sr = sr
-        self._decoder._resample_ratio = RSID_SAMPLE_RATE / sr
-        self._decoder._resample_buf = np.zeros(0, dtype=np.float64)
-        self._decoder._resample_pos = 0.0
-
     def feed(self, audio: np.ndarray):
         if not self._running:
             return

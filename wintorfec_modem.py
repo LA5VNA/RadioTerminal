@@ -159,46 +159,6 @@ class WinTORFecModem(WinTORModem):
 
     # ── FEC tuning (GUI Setup panel) ───────────────────────────────────────
 
-    def set_fec_list_size(self, n: int) -> None:
-        """Set the decoder's candidate list depth (useful range 8..32).
-
-        Larger lists recover more frames at the cost of decode time, which
-        is close to linear in the list size. Measured at Eb/N0 = 0 dB:
-        8 -> 61 %, 16 -> 67 %, 32 -> 72 % of frames, at 28 / 44 / 80 ms.
-        """
-        with self._runner_lock:
-            self._phy.config.fec_list_size = max(1, int(n))
-            self._phy.apply_fec_config()
-        self._log(f"FEC list size = {self._phy.config.fec_list_size}")
-
-    def set_fec_sps_candidates(self, n: int) -> None:
-        """Set how many symbol-timing hypotheses get a full list decode.
-
-        Each one costs a complete decode, so this multiplies CPU directly.
-        Raise it if the debug log shows frames failing while the reported
-        timing score is close between candidates.
-        """
-        with self._runner_lock:
-            self._phy.config.fec_sps_candidates = max(1, int(n))
-        self._log(f"FEC sps candidates = {self._phy.config.fec_sps_candidates}")
-
-    def set_fec_rice_weight(self, w: float) -> None:
-        """Blend the fading model: 0.0 = Rayleigh, 1.0 = strong Rice.
-
-        Rayleigh (the default) suits a multi-hop ionospheric path with no
-        dominant ray. Move toward 1.0 on a short single-hop or ground-wave
-        path where one stable ray dominates.
-        """
-        with self._runner_lock:
-            self._phy.config.fec_rice_weight = min(1.0, max(0.0, float(w)))
-        self._log(f"FEC Rice weight = {self._phy.config.fec_rice_weight:.2f}")
-
-    def set_fec_fade_window(self, n: int) -> None:
-        """Symbols averaged when estimating the local fade level."""
-        with self._runner_lock:
-            self._phy.config.fec_fade_window = max(1, int(n))
-        self._log(f"FEC fade window = {self._phy.config.fec_fade_window} symbols")
-
     def fec_stats(self) -> dict:
         """Snapshot of the current FEC settings, for the GUI and the log."""
         cfg = self._phy.config

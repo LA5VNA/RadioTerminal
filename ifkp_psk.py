@@ -17,9 +17,6 @@ Design:
 - Uses fec_api.load_fec_handler() to load any FEC plugin by name.
 - Exposes a thin TX/RX API:
     encode_bits(frame_bytes, n_target_bits) -> List[int]   (bits 0/1)
-    decode_bits(bits, conf=None)             -> List[int]   (decoded bytes)
-    measure_dbpsk_bit(c_curr, c_prev, f_prev_hz, samples_per_symbol,
-                      sample_rate)           -> (bit, soft_llr)
 
 The overlay carries an independent FEC-coded copy of the *same framed
 bytes* the MFSK layer already transmits. Legacy (MFSK-only) receivers
@@ -36,7 +33,6 @@ PSK layer details:
 
 from __future__ import annotations
 
-import math
 import random
 from typing import List, Optional, Tuple
 
@@ -364,74 +360,6 @@ class IFKPPSKOverlay:
     # ------------------------------------------------------------------
     # RX path
     # ------------------------------------------------------------------
-    def decode_bits(
-        self,
-        bits: List[int],
-        conf: Optional[List[float]] = None,
-        soft: Optional[List[float]] = None,
-        n_coded_bytes: Optional[int] = None,
-    ) -> List[int]:
-        """Deinterleave + decode PSK bit stream to raw bytes.
-
-        Parameters:
-          bits : hard bit decisions (0/1).
-          conf : per-bit confidence in [0, 1] (optional).
-          soft : signed soft values in [-1, 1] giving sign(+=bit0)
-                 and magnitude of the LLR (optional; used by the
-                 punctured-Viterbi mode for optimal soft decoding).
-          n_coded_bytes : number of information bytes the encoder was
-                 given (needed by the punctured Viterbi decoder to
-                 reconstruct the coded-stream length and puncture
-                 alignment).  Ignored by other modes.
-        """
-        if not bits:
-            return []
-        raw_bits = _deinterleave_bits(list(bits), self.interleave_depth)
-        raw_conf: Optional[List[float]] = None
-        if conf is not None:
-            raw_conf = _deinterleave_floats(list(conf), self.interleave_depth)
-        raw_soft: Optional[List[float]] = None
-        if soft is not None:
-            raw_soft = _deinterleave_floats(list(soft), self.interleave_depth)
-
-        if self._punctured_rate is not None:
-            if not n_coded_bytes:
-                return []
-            if raw_soft is None:
-                # Reconstruct signed soft from hard bits + confidence.
-                if raw_conf is None:
-                    raw_conf = [1.0] * len(raw_bits)
-                raw_soft = [
-                    (1.0 - 2.0 * int(b)) * float(c)
-                    for b, c in zip(raw_bits, raw_conf)
-                ]
-            rn, rd = self._punctured_rate
-            return _decode_punctured_viterbi(raw_soft, int(n_coded_bytes), rn, rd)
-
-        if self.fec_handler is None:
-            n_bytes = len(raw_bits) // 8
-            out: List[int] = []
-            for i in range(n_bytes):
-                v = 0
-                for j in range(8):
-                    v = (v << 1) | (int(raw_bits[i * 8 + j]) & 1)
-                out.append(v & 0xFF)
-            return out
-
-        spb = int(getattr(self.fec_handler, "symbols_per_block", 0) or 0)
-        if spb > 0:
-            rem = len(raw_bits) % spb
-            if rem != 0:
-                pad = spb - rem
-                raw_bits = raw_bits + [0] * pad
-                if raw_conf is not None:
-                    raw_conf = raw_conf + [0.0] * pad
-
-        try:
-            decoded = safe_decode_symbols(self.fec_handler, raw_bits, conf=raw_conf)
-        except Exception:
-            return []
-        return [int(b) & 0xFF for b in (decoded or [])]
 
     def decode_bits_repeated(
         self,
@@ -514,42 +442,3 @@ class IFKPPSKOverlay:
         except Exception:
             return []
         return [int(b) & 0xFF for b in (decoded or [])]
-
-    # ------------------------------------------------------------------
-    # DBPSK bit measurement helper (pure math, no state)
-    # ------------------------------------------------------------------
-    @staticmethod
-    def measure_dbpsk_bit(
-        c_curr: complex,
-        c_prev: complex,
-        f_prev_hz: float,
-        samples_per_symbol: int,
-        sample_rate: float,
-    ) -> Tuple[int, float]:
-        """Measure a DBPSK bit from two consecutive complex correlations.
-
-        c_k carries the starting phase of symbol k at its tone frequency.
-        The natural phase advance across one symbol at tone f_prev is
-        2π * f_prev * N / sr.  Any residue (modulo 2π) beyond that is the
-        transmitted ±π data bit (plus a small residual CFO offset).
-
-        Returns (bit, soft_llr) where soft_llr is cos(Δ) in [-1, 1].
-        """
-        try:
-            expected = 2.0 * math.pi * float(f_prev_hz) * float(samples_per_symbol) / float(sample_rate)
-        except Exception:
-            expected = 0.0
-        try:
-            phi_curr = math.atan2(c_curr.imag, c_curr.real)
-            phi_prev = math.atan2(c_prev.imag, c_prev.real)
-        except Exception:
-            return 0, 0.0
-        delta = phi_curr - phi_prev - expected
-        # Normalize to (-π, π]
-        while delta > math.pi:
-            delta -= 2.0 * math.pi
-        while delta <= -math.pi:
-            delta += 2.0 * math.pi
-        c = math.cos(delta)
-        bit = 0 if c >= 0.0 else 1
-        return int(bit), float(c)

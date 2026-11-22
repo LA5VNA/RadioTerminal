@@ -141,11 +141,3 @@ def text_to_bitmap(text: str) -> list:
     
     return bitmap
 
-
-def bitmap_width(text: str) -> int:
-    """Compute the width (number of columns) of a text string."""
-    text = text.upper()
-    n = len(text)
-    if n == 0:
-        return 0
-    return n * FONT_WIDTH + (n - 1) * CHAR_SPACING

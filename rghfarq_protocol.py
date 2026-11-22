@@ -166,10 +166,6 @@ class RGHFARQProtocol:
         self._tx_queue.extend(raw)
         return len(raw)
 
-    @property
-    def pending_bytes(self) -> int:
-        return len(self._tx_queue)
-
     def has_pending(self) -> bool:
         return bool(self._tx_queue)
 

@@ -487,8 +487,9 @@ class HarqFecWrapper(BlockFECBase):
         snr_db        : channel SNR estimate
         seq           : ARQ sequence number (0..255); identifies which
                         HARQ buffer slot to accumulate into
-        force_decode  : if True, decode immediately without waiting for
-                        max_attempts (useful for final flush)
+        force_decode  : accepted and ignored. Every call already tries a
+                        decode. As a named parameter it is not passed on
+                        to the inner codec through **kwargs.
 
         Returns
         -------
