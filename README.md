@@ -2,7 +2,7 @@
 
 A multi-mode terminal for **digital HF amateur-radio** communication.
 Send and receive text over the air with a range of digital modes, a live
-waterfall display, automatic mode identification (RSID), CAT/PTT rig control,
+waterfall display, automatic mode identification (RSID), CAT/PTT keying,
 and audio recording/playback.
 
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
@@ -47,7 +47,7 @@ preserved.
 | **Rattlegram-HF** | The same COFDM burst retuned for fading HF paths | Derived from Rattlegram by Ahmet Inan (aicodix); HF changes by LA5VNA |
 | **Rattlegram-HF-ARQ** | Rattlegram-HF with an acknowledged link layer — every frame is confirmed by the peer or sent again | Derived from Rattlegram by Ahmet Inan (aicodix); ARQ layer by LA5VNA |
 | **VGR4FSK** | 4-FSK with Viterbi/Golay/RS FEC; opt-in deep-interleave variant "DI" (v123, own RSID code 811) for fading paths | LA5VNA |
-| **RTTY** | 45.45-baud RTTY, plain or with a frame FEC. The FEC is chosen in the Protocol menu: `none` (plain RTTY with no error correction, default) or `conv K=7, R=1/2 punctured` (the characters go out as plain RTTY, and the frame's check bits ride in the phase of the two tones); follows a standard fldigi RTTY RSID on receive | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
+| **RTTY** | 45.45-baud RTTY, plain or with a frame FEC. The FEC is chosen in the Protocol menu: `none` (plain RTTY with no error correction, default) or `conv K=7, R=1/2 punctured` (the characters go out as plain RTTY, and the frame's check bits ride in the phase of the two tones); follows a standard fldigi RTTY RSID on receive. In the System → Legacy menu as *RTTY Experimental* | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
 | **LightFHSS** | Adaptive MFSK, 3-band hopping | LA5VNA |
 | **WinTOR** | PACTOR-1-derived ARQ mode | Wire format from the open PACTOR-1 spec (Hans-Peter Helfert DL6MAA, Ulrich Strate DF4KV); preamble + matched-filter V2 PHY by LA5VNA |
 | **WinTOR-FEC** | Forward-error-corrected WinTOR (tail-biting K=9 convolutional code, CRC-24, soft-decision list-Viterbi) | Same PACTOR-1-derived wire timing; FEC layer by LA5VNA |
@@ -68,8 +68,12 @@ still recognised on receive and switch to RTTY with the FEC set to `none`.
 ## Features
 
 - **Waterfall** spectrum display (PyQt5 + pyqtgraph, run as a subprocess)
-- **RSID** automatic mode identification (transmit and receive; since v141 the detector has no half-bin blind spots - every radio offset is read; since v170 a code is accepted up to 750 Hz from the centre frequency, was 500 Hz)
-- **CAT control + PTT keying** — ICOM CI-V CAT and RS-232 line PTT
+- **RSID** automatic mode identification (transmit and receive; since v141 the detector has no half-bin blind spots - every radio offset is read; since v170 a code is accepted up to 750 Hz from the centre frequency, was 500 Hz; for an extended code (ESCAPE + code) the 750 Hz applies to the ESCAPE, and the code after it must lie within 100 Hz of that ESCAPE)
+- **PTT keying** — through ICOM CI-V CAT, or the RTS line, the DTR line or both lines of a
+  COM port (in normal operation CAT is used for PTT only; no frequency or mode control)
+- **CW-ID and waterfall ID** — *Send CW-ID* (Text menu) sends `DE <call sign>` in Morse; *Send Waterfall ID*
+  (Setup → Audio Setup, or the *WF-ID* button) paints the call sign and the mode name as text in the waterfall.
+  The call sign is set with System → *Set Callsign...*
 - **WAV recording and playback** of transmissions (since v170 a recording keeps its sample rate when RSID switches to a mode with another rate)
 - **TX output-level control** — per-mode plus a master TX-level slider and a live
   *Peak out* meter (since v161 fed for the whole transmission, since v162 in SCAMP too)
@@ -88,8 +92,9 @@ still recognised on receive and switch to RTTY with the FEC set to `none`.
   (default; plain RTTY with no error correction, RSID code 39) or `conv K=7, R=1/2 punctured`
   (RSID code 823). With the FEC on, the characters still go out as plain RTTY, and
   the frame's check bits ride in the phase of the two tones. A text under 60 Baudot codes is sent
-  as plain RTTY; a frame of n characters carries 16 CRC bits and n - 83 parity bits, so a frame of 83
-  characters carries none. The earlier FEC choices (RS, DUAL and the stop-bit edition of v177) are
+  as plain RTTY; a frame of n codes carries 16 CRC bits and n - 83 parity bits, so a frame of 83
+  codes carries none. A text of 60-82 codes is filled with LTRS to 83 codes, so it gets the CRC only and
+  no parity bits. The shift codes (LTRS/FIGS) count as codes. The earlier FEC choices (RS, DUAL and the stop-bit edition of v177) are
   removed; their RSID codes 820-822 are still read on receive and give `none`
 - **One FEC text** (v178): the Protocol menu, the
   status lines, the RSID status lines, the sync indicator, the BitSchreiber FEC button and the F1
@@ -119,9 +124,10 @@ still recognised on receive and switch to RTTY with the FEC set to `none`.
 
 ## Requirements
 
-- **Python 3** (developed on Windows 11; Linux supported, macOS experimental)
+- **Python 3** (developed and tested on Windows 11; also tested with a radio, receive and transmit, under Linux in WSL; native Linux and macOS are untested)
 - `numpy`, `scipy`, `sounddevice`, `pyserial`, `PyQt5`, `pyqtgraph`
-- `fpdf2` — only needed to regenerate the documentation PDFs
+- `soundfile` — optional; lets *Play WAV file into RX* also read float WAV and
+  other formats such as FLAC (without it, 8/16/24/32-bit PCM WAV files are read)
 
 Install the runtime dependencies with:
 
@@ -137,6 +143,7 @@ pip install numpy scipy sounddevice pyserial PyQt5 pyqtgraph
 py radioterminal.py
 ```
 
+On Linux, use `python3 radioterminal.py`.
 On Windows you can also use `Start_GUI.bat`.
 
 ---
