@@ -34,6 +34,11 @@
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
 ================================================================================
+ 14.12.2026          - Documentation only, no new version: Technical
+                       Description - CAT is used for PTT only in normal
+                       operation; RF power and S-meter only in test runs;
+                       COM-port PTT can use RTS, DTR or both.
+================================================================================
  v178 (30.11.2026)   - RTTY: two FEC choices, a new receiver, and one FEC
                        text everywhere on the screen.
                        * With RTTY selected, the Protocol menu lists two FEC
