@@ -7,8 +7,8 @@
   Rattlegram-HF, Rattlegram-HF-ARQ, VGR4FSK, RTTY, LightFHSS, WinTOR and
   WinTOR-FEC)
 
- Version : v177
- Date    : 22.11.2026
+ Version : v178
+ Date    : 30.11.2026
  Platform: Windows 11 (Linux supported, macOS experimental)
  License : GNU GPL v3.0-or-later (see LICENSE). Free software, NO WARRANTY.
            Because RadioTerminal incorporates code ported from fldigi (GPL),
@@ -33,6 +33,54 @@
                   Strate (DF4KV).
    - Olivia/MFSK/RTTY building blocks follow the fldigi conventions.
 
+================================================================================
+ v178 (30.11.2026)   - RTTY: two FEC choices, a new receiver, and one FEC
+                       text everywhere on the screen.
+                       * With RTTY selected, the Protocol menu lists two FEC
+                         choices: "none" (the default, plain RTTY, RSID code
+                         39) and "conv K=7, R=1/2 punctured" (RSID code 823).
+                       * "conv K=7, R=1/2 punctured" sends the characters as
+                         plain start-stop RTTY with 1.5 stop bits. The frame
+                         (16 CRC bits of CRC-32 and the parity bits of a K=7
+                         convolutional code) rides in the phase of the two
+                         tones, one bit per start edge of a character.
+                         fldigi 4.2.11 reads the signal as plain RTTY. A
+                         frame whose CRC fails is never shown as corrected
+                         text.
+                       * A text under 60 Baudot codes is sent as plain RTTY
+                         with NO error correction. A longer text goes out in
+                         frames of 83 to 255 characters.
+                       * Removed: the FEC choices RS and DUAL, and the
+                         VITERBI of v177 (stop bit lengths). Their RSID
+                         codes 820, 821 and 822 are no longer sent; on
+                         receive they switch to RTTY with FEC none. v177 and
+                         v178 cannot read each other's VITERBI error
+                         correction. A saved setting with a removed name is
+                         ignored.
+                       * A received RSID code 39 (plain RTTY, also from
+                         fldigi) now sets the receiver to FEC none.
+                       * Plain RTTY and the live text are read by a new
+                         receiver (rtty_rx18.py). RTTY_RX18 = False in
+                         config.py gives the v177 receiver back.
+                       * Every FEC text on the screen (Protocol menu, status
+                         lines, sync indicator, BitSchreiber FEC button, F1
+                         help) is the Protocol menu's text. The Protocol
+                         menu is built the same way in every mode; a mode
+                         with one fixed FEC shows it as one checked choice.
+                         HFCSS lists "FEC: conv K=7, R=1/2, SF=6", "FEC:
+                         hamming, SF=7" (the default) and "FEC: conv K=7,
+                         R=1/2, SF=7"; the choices and signals are unchanged.
+                       * The smallest window width is 660 pixels (was 620).
+                       * User manual, technical description and README
+                         corrected against the code.
+                       * Known limitations: a short RTTY line has no error
+                         correction, and in fading it can be read with an
+                         error.
+                       * Credits: the RTTY frame FEC and the new RTTY
+                         receiver are RadioTerminal's own code (LA5VNA with
+                         Claude, Anthropic); the K=7 code with the
+                         generators 171/133 octal is the standard
+                         convolutional code.
 ================================================================================
  v177 (22.11.2026)   - RTTY VITERBI is now plain RTTY on the air: the error
                        correction rides in the length of the stop bits.

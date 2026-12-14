@@ -77,7 +77,7 @@ class CssSyncSystem:
 
     # --- Modem-facing attributes (SF=7 defaults) ---
     fec_label: str = "Hamming"
-    display_name: str = "CSS/SF7/Hamming"
+    display_name: str = "CSS/SF7/hamming"
     rx_bpf_enable_default: bool = False
     acq_min_peak_ratio: float = 2.0
     acq_min_preamble_coherence: float = 0.7   # v158: config CSS_ACQ_MIN_PREAMBLE_COHERENCE wins
@@ -582,7 +582,7 @@ class CssViterbiSyncSystem(CssSyncSystem):
 
     # --- SF=6 overrides ---
     fec_label = "Viterbi"
-    display_name = "CSS/SF6/Viterbi"
+    display_name = "CSS/SF6/conv K=7, R=1/2"
     rx_bpf_enable_default = True
     sync_symbol_tol = 2
     # v158: no SF6 coherence override any more - config.py
@@ -879,7 +879,7 @@ class CssSf7ViterbiSyncSystem(CssViterbiSyncSystem):
 
     # --- SF=7 profile (do NOT inherit the SF6 acquisition overrides) ---
     fec_label = "Viterbi"
-    display_name = "CSS/SF7/Viterbi"
+    display_name = "CSS/SF7/conv K=7, R=1/2"
     sync_symbol_tol = 1
     acq_keep_symbols = 48
 

@@ -8,7 +8,7 @@ and audio recording/playback.
 **License:** GNU General Public License v3.0-or-later — see [LICENSE](LICENSE).
 **Author:** Steinar Aanesland (LA5VNA), in collaboration with Claude (Anthropic).
 **Repository:** https://github.com/LA5VNA/RadioTerminal
-**Version:** v177 (22.11.2026)
+**Version:** v178 (30.11.2026)
 
 ---
 
@@ -36,18 +36,18 @@ preserved.
 
 | Mode | Description | Origin / credit |
 |------|-------------|-----------------|
-| **SCAMP** | Slow MFSK keyboard mode | Designed by Dr. Daniel Marks (KW4TI); RadioTerminal uses a port of the **fldigi** SCAMP code, unchanged |
+| **SCAMP** | Keyboard mode with two-tone FSK or on-off keying (OOK) | Designed by Dr. Daniel Marks (KW4TI); RadioTerminal uses a port of the **fldigi** SCAMP code, unchanged |
 | **Olivia** | Robust MFSK (8/250, 16/1000) | Designed by Pawel Jalocha (SP9VRC); fldigi-compatible profile; Walsh/FHT FEC ported from fldigi `pj_mfsk.h` |
 | **HFCSS** | Chirp spread-spectrum | RadioTerminal implementation (LA5VNA) |
 | **IFKP+** | Incremental FSK with DBPSK signature overlay | IFKP designed by Leigh L. Klotz, Jr. (WA5ZNU), fldigi-inspired; the DBPSK overlay is LA5VNA |
 | **FHSS** | Frequency-hopping spread-spectrum | RadioTerminal implementation (LA5VNA) |
-| **FHSS8 (turbo)** | 8-channel variant of FHSS | RadioTerminal implementation (LA5VNA) |
+| **FHSS8 (turbo)** | 8-tone variant of FHSS (13 channels) | RadioTerminal implementation (LA5VNA) |
 | **BitSchreiber** | Soft-decision keyboard mode | RadioTerminal implementation (LA5VNA) |
 | **Rattlegram** | COFDM (OFDM/QPSK, Polar+BCH) | Originally developed by Ahmet Inan (aicodix) |
 | **Rattlegram-HF** | The same COFDM burst retuned for fading HF paths | Derived from Rattlegram by Ahmet Inan (aicodix); HF changes by LA5VNA |
 | **Rattlegram-HF-ARQ** | Rattlegram-HF with an acknowledged link layer — every frame is confirmed by the peer or sent again | Derived from Rattlegram by Ahmet Inan (aicodix); ARQ layer by LA5VNA |
 | **VGR4FSK** | 4-FSK with Viterbi/Golay/RS FEC; opt-in deep-interleave variant "DI" (v123, own RSID code 811) for fading paths | LA5VNA |
-| **RTTY** | 45.45-baud RTTY with FEC: RS and DUAL as AM-FEC, VITERBI in the stop bit lengths (plain RTTY on the air, v177); follows a standard fldigi RTTY RSID on receive | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
+| **RTTY** | 45.45-baud RTTY, plain or with a frame FEC. The FEC is chosen in the Protocol menu: `none` (plain RTTY with no error correction, default) or `conv K=7, R=1/2 punctured` (the characters go out as plain RTTY, and the frame's check bits ride in the phase of the two tones); follows a standard fldigi RTTY RSID on receive | Ported from open-source RTTY-AM-FEC code (LA5VNA) |
 | **LightFHSS** | Adaptive MFSK, 3-band hopping | LA5VNA |
 | **WinTOR** | PACTOR-1-derived ARQ mode | Wire format from the open PACTOR-1 spec (Hans-Peter Helfert DL6MAA, Ulrich Strate DF4KV); preamble + matched-filter V2 PHY by LA5VNA |
 | **WinTOR-FEC** | Forward-error-corrected WinTOR (tail-biting K=9 convolutional code, CRC-24, soft-decision list-Viterbi) | Same PACTOR-1-derived wire timing; FEC layer by LA5VNA |
@@ -57,10 +57,11 @@ and is fldigi-compatible. Interoperability is asymmetric and worth knowing
 before you rely on it: RadioTerminal **receives** the fldigi-standard primary
 codes, so a plain fldigi station announcing 45.45-baud RTTY (code 39) switches
 this receiver to RTTY and retunes it. RadioTerminal's own modes **transmit**
-project-specific extended codes (for example 820-822 for RTTY, which carry the
-FEC variant), and fldigi does not recognise those — with RS or DUAL FEC the
-payload is not plain Baudot either, so announcing the standard code would only
-invite a decode fldigi cannot complete.
+project-specific extended codes (for example 823 for RTTY with its frame FEC),
+and fldigi does not recognise those. RTTY with the FEC set to `none` is
+different: it is plain RTTY and announces itself with the standard code 39.
+The older RTTY codes 820-822 belonged to FEC choices that are removed; they are
+still recognised on receive and switch to RTTY with the FEC set to `none`.
 
 ---
 
@@ -80,13 +81,30 @@ invite a decode fldigi cannot complete.
   the frame is still arriving; the CRC-checked text replaces it at frame end
 - **RTTY line breaks and FEC safeguards** (v172): received lines and empty lines are shown
   as sent, the FEC text replaces the plain text only when the FEC proved itself, and the
-  sender repeats FIGS after a space so fldigi shows "599 599"; since v173 RS and VITERBI no longer
-  lose a last K, Q, V, X, 2 or ?; each fix has a `config.py` switch
+  sender repeats FIGS after a space so fldigi shows "599 599"; the line-break and FIGS fixes each have a `config.py` switch
 - **RTTY sends where you click in the waterfall** (v174), as Olivia does: an RSID only
   moves the receiver, and with Lock TX on RTTY sends at 1500 Hz
-- **RTTY VITERBI as plain RTTY** (v177): VITERBI is sent with flat level at plain RTTY speed, and its
-  error correction rides in the stop bit lengths; a text under 83 Baudot codes is sent with no error
-  correction
+- **RTTY FEC choice in the Protocol menu** (v178): `none`
+  (default; plain RTTY with no error correction, RSID code 39) or `conv K=7, R=1/2 punctured`
+  (RSID code 823). With the FEC on, the characters still go out as plain RTTY, and
+  the frame's check bits ride in the phase of the two tones. A text under 60 Baudot codes is sent
+  as plain RTTY; a frame of n characters carries 16 CRC bits and n - 83 parity bits, so a frame of 83
+  characters carries none. The earlier FEC choices (RS, DUAL and the stop-bit edition of v177) are
+  removed; their RSID codes 820-822 are still read on receive and give `none`
+- **One FEC text** (v178): the Protocol menu, the
+  status lines, the RSID status lines, the sync indicator, the BitSchreiber FEC button and the F1
+  help name each FEC with the same lower-case text, for example `conv K=7, R=1/2`. Not covered:
+  the RSID name the sync indicator shows when a code is heard (for example `RT_RTTY_VITERBI`, or
+  `RT_RTTY_STOPP` for an older station's code 821) and the debug log keep the internal names; the
+  status line after an RSID switch to FHSS / FHSS8 says `FEC: rs` or `FEC: none` for the RS outer
+  code only (the convolutional code is always on); the LightFHSS labels PILOT, CAL and RX; the
+  fallback text `2-FSK / FEC` for WinTOR-FEC; and the word `FEC` in the RTTY label while a frame
+  with FEC is received
+- **Protocol menu alike in every mode** (v178): the FEC
+  choices come first, each written `FEC: <text>`, with the one in use checked. A mode with one
+  fixed FEC (Rattlegram-HF-ARQ, LightFHSS, WinTOR, WinTOR-FEC, FHSS, FHSS8) shows it as one checked
+  choice. In HFCSS, FEC and spreading factor are one choice: `FEC: conv K=7, R=1/2, SF=6`,
+  `FEC: hamming, SF=7` (default) or `FEC: conv K=7, R=1/2, SF=7`
 - **Debug logging** in the terminal window (maximal detail, including failures)
 - Default **1500 Hz centre frequency** for all modes (except the SS modes)
 - **ARQ connected sessions** (WinTOR, WinTOR-FEC, Rattlegram-HF-ARQ) — call sign
@@ -125,10 +143,10 @@ On Windows you can also use `Start_GUI.bat`.
 
 ## Building a standalone executable
 
-RadioTerminal is packaged with **PyInstaller** using the provided spec files
-(`radioterminal.spec`, and `waterfall_monitor.spec` for the waterfall
-subprocess). Several optional modules are imported via `try`/`except`, so the
-spec files declare the required **hidden imports** to keep PyInstaller from
+RadioTerminal is packaged with **PyInstaller** by `lag_exe.bat`, which builds
+`radioterminal.py` and `waterfall_monitor.py` (the waterfall subprocess).
+Several optional modules are imported via `try`/`except`, so the script passes
+the required **hidden imports** on the command line to keep PyInstaller from
 dropping sub-dependencies.
 
 `lag_exe.bat` builds **one folder** (PyInstaller `--onedir`, the only

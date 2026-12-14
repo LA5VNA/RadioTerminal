@@ -286,7 +286,7 @@ def mode_checks():
         from rtty_modem import RTTYModem
         return _standard("RTTY", lambda: RTTYModem(config_obj=config),
                          int(getattr(config, "RTTY_SAMPLE_RATE", 44100)),
-                         str(getattr(config, "RTTY_FEC_MODE", "DUAL")).upper())()
+                         str(getattr(config, "RTTY_FEC_MODE", "NONE")).upper())()
 
     def lightfhss():
         from lightfhss_modem import LightFHSSModem

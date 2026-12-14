@@ -1244,50 +1244,36 @@ VGR4FSK_DI_ILV_DEPTH = 32
 # and only while the CRC keeps failing.
 VGR4FSK_DI_EOS_TAIL_SEARCH_BITS = 1024
 
-# RTTY — Baudot FSK with FEC (RS / DUAL in the amplitude; VITERBI in the stop bit lengths since v177), 45.45 baud
+# RTTY — Baudot FSK, plain (FEC NONE, shown as none; the hidden FEC field holds ORDINARY) or with the frame FEC in the sign of both tones (FEC VITERBI), 45.45 baud
 RTTY_SAMPLE_RATE = 44100
 RTTY_BAUD = 45.45
 RTTY_MARK_FREQ = 1585.0
 RTTY_SPACE_FREQ = 1415.0
-RTTY_AM_DEPTH = 0.25
-RTTY_AM_DEPTH_DUAL = 0.25
 RTTY_TX_VOLUME = 0.8
 RTTY_TX_PREAMBLE_S = 1.2
 RTTY_TX_POSTAMBLE_S = 0.4
 # TX only: FIGS again before a figure that follows a space in figures, so receivers with "unshift on space"
-# (fldigi) show '599 599', not '599 TOO'. Since v177 VITERBI (stop bit edition) follows RTTY_TX_FIGS_AFTER_SPACE
-# too: rtty_modem.py _vp_modulate sets the VITERBI switch on itself, so RTTY_TX_FIGS_AFTER_SPACE_VITERBI has
-# no effect any more (before v177 it kept VITERBI's payload unchanged: more character errors with VITERBI on
-# the channel bench, seeds 11-30, 25.10.2026)
+# (fldigi) show '599 599', not '599 TOO'. Holds for both FEC choices (NONE and VITERBI).
 RTTY_TX_FIGS_AFTER_SPACE = True
-RTTY_TX_FIGS_AFTER_SPACE_VITERBI = False
 # v164: RTTY gets the FHSS v136 receive queue - 600 blocks of 20 ms (12 s at
 # 44.1 kHz) instead of the hard-coded queue.Queue(maxsize=200) (4 s) with a
 # silent drop; the callback now counts and logs every dropped block.
 RTTY_AUDIO_QUEUE_MAX_BLOCKS = 600
-RTTY_FEC_MODE = "DUAL"
-RTTY_DUAL_INTERLEAVE_DEPTH = 8
-RTTY_AM_ADAPTIVE_REF_WINDOW = 5
+RTTY_FEC_MODE = "NONE"         # "NONE" (plain RTTY) or "VITERBI" (named FASE 28.11.2026); any other name is read as NONE
+# Removed 28.11.2026 (operator's order after the bench A to B with fading and noise, --channel moderate --snr 16,
+# three QSOs each, and the air test of the same day): the FECs RS and DUAL (AM parity), STOPP (the frame FEC in the
+# stop bit lengths) and the old AM-parity VITERBI. Bench: RS 222 character errors of 1 725 and DUAL 18 of the 618
+# characters that arrived at all, against 12 of 1 725 for plain RTTY (today's VITERBI, then named FASE, 2; STOPP 8).
+# RX only (since 28.11.2026): plain RTTY (FEC NONE) and the live text under VITERBI are read by the receiver in
+# rtty_rx18.py (own code: framing as the most likely sequence of rests and characters). False = the start-stop
+# receiver in rtty_modem.py, as in v177.
+RTTY_RX18 = True
+RTTY_AM_ADAPTIVE_REF_WINDOW = 5     # start-stop receiver: characters in its running reference level (the name is from the removed AM parity)
 RTTY_LOCK_VALID_NEEDED = 3
 RTTY_UNLOCK_INVALID_NEEDED = 6
 RTTY_NO_CHAR_TIMEOUT_STEPS = 80
-RTTY_LOCKOUT_AFTER_DECODE_S = 1.0
-RTTY_LOCKOUT_MIN_CHARS = 5
 RTTY_STOP_BIT_BYPASS_FSK_THR = 0.85
 RTTY_STOP_BIT_BYPASS_AMP_FRAC = 0.20
-RTTY_RS_FSK_ERASURE_THR = 0.10
-RTTY_RS_AM_ERASURE_THR = 0.30
-RTTY_RS_MAX_ERASURES = 4
-# How sure the FSK channel has to be about a character before the FEC is not allowed to
-# overrule it. The two channels are not equals: FSK picks between two tones 170 Hz
-# apart, while the FEC rides on a 25 % amplitude wiggle on those same tones, so the AM
-# side fails first - and when it fails it can do so CONFIDENTLY, which neither the
-# Viterbi metric nor the RS erasure list can detect. Below this confidence the FEC's
-# correction stands, which is what the FEC is for. Raise it towards 1.0 if you see the
-# FEC corrupting text that plain RTTY reads fine; lower it if the FEC is being blocked
-# from making corrections it should be making. This is a receive-side tuning knob only
-# and does not affect what is transmitted or interoperability.
-RTTY_FEC_FSK_TRUST_CONF = 0.80
 RTTY_NOISE_PROFILE_MIN_SAMPLES = 5
 RTTY_NOISE_PROFILE_PERCENTILE = 25
 RTTY_WIENER_FFT_SIZE = 1024
@@ -1310,27 +1296,10 @@ RTTY_SQUELCH_DB = 9.0
 RTTY_SQUELCH_RISE_DB_S = 3.0
 RTTY_LOCK_MIN_CONF = 0.90
 RTTY_LOCK_CONTIG_TOL_BITS = 0.35
-# RX only: show a received LF as a line break, drop CR (FEC path unchanged)
+# RX only: show a received LF as a line break, drop CR
 RTTY_SHOW_LINE_BREAKS = True
-# RX only, with line breaks on: a CR whose LF was lost is shown as a space, so two lines do not run together
+# RX only, start-stop receiver only (RTTY_RX18 = False), with line breaks on: a CR whose LF was lost is shown as a space, so two lines do not run together
 RTTY_LONE_CR_AS_SPACE = True
-# RX only, FEC: the FEC text replaces the FSK text at the message end only when the confirmed blocks x block length
-# cover at least RTTY_FEC_PROVEN_COVER of the characters read, and the FEC text is at least RTTY_FEC_PROVEN_LEN x
-# the FSK text; otherwise the FSK text stands (limits chosen on the channel bench, 21.10.2026)
-RTTY_FEC_PROVEN_ONLY = True
-RTTY_FEC_PROVEN_COVER = 0.0
-RTTY_FEC_PROVEN_LEN = 0.2
-# RX only, VITERBI: after the test above kept the FEC text, a character read with FSK confidence >=
-# RTTY_FEC_FSK_TRUST_CONF that the ghost fix turned into LTRS keeps its code when the next FEC code is a real LTRS
-# (the '1' in a call sign between LTRS pads; channel bench 22.10.2026)
-RTTY_VITERBI_KEEP_FIGURE = True
-# RX only, RS: where the ghost fix turned a character into a shift code, the RS decoder's code stands instead of the
-# FSK code, so a last K/Q/V/X or 2/? before the LF and pad codes is not lost (with and without S2; bench s2rs,
-# 27.10.2026)
-RTTY_RS_GHOST_TO_FEC = True
-# RX only, VITERBI: the same for the Viterbi decoder's code (bench gh, 27.10.2026). DUAL needs no switch: it does
-# not put FSK codes back over its RS output
-RTTY_VITERBI_GHOST_TO_FEC = True
 
 # Waterfall
 WATERFALL_CHUNK_SIZE = 2048
@@ -1843,16 +1812,24 @@ RSID_MODE_REGISTRY = {
         # mistuning fell inside that dead zone ("delta=9.9 < threshold 25.0,
         # skip retune") and both directions decoded garbage (28-34 %).
         "retune_threshold_hz": 5.0,
-        "default_rsid": {"rsid_code": 820, "secondary": True},
-        # RTTY has no GUI FEC selector — its FEC lives in RTTY_FEC_MODE below and the
+        "default_rsid": {"rsid_code": 39, "secondary": False},
+        # RTTY's FEC lives in RTTY_FEC_MODE (Protocol menu, settings key 'rtty_fec_mode') and the
         # modem reads it at construction. "fec_config_attr" is how RSID reaches
         # it; with only "fec_var" supported, a decoded RTTY RSID could not change the
         # FEC and the receiver stayed on its own setting while the sender used another.
         "fec_config_attr": "RTTY_FEC_MODE",
+        # NONE = plain RTTY, announced as fldigi does (primary code 39, RTTY_45). Since 28.11.2026 a receiver
+        # goes to FEC NONE on that code (rsid.py); until then it kept its own FEC setting.
+        # NONE is shown as none on the screen; the hidden FEC field holds ORDINARY (since 29.11.2026).
+        # VITERBI (named FASE 28.11.2026, VITERBI since 29.11.2026) = the frame FEC carried in the sign of both tones. 823: not in
+        # rsid.py's tables, not in this registry, not in fldigi's rsid_defs.cxx; shift-distance 10 and effective
+        # distance 8 to every secondary code (the measures of tests/_test_rsid_shift_pairs.py).
+        # RS (820), STOPP (821, v177's "VITERBI") and DUAL (822) were removed 28.11.2026: rsid.py still knows the
+        # three codes on receive and sets the receiver to NONE; they are never sent. 821 is another signal than
+        # today's VITERBI, so it must keep giving NONE.
         "fec_variants": {
-            "RS":      {"rsid_code": 820, "secondary": True},
-            "VITERBI": {"rsid_code": 821, "secondary": True},
-            "DUAL":    {"rsid_code": 822, "secondary": True},
+            "NONE":    {"rsid_code": 39, "secondary": False},
+            "VITERBI": {"rsid_code": 823, "secondary": True},
         },
     },
     "LIGHTFHSS": {

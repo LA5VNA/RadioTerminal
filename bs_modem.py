@@ -1354,7 +1354,8 @@ class BSModem:
     def _emit_sync(self, synced: bool, score: float = 0.0, info: str = "") -> None:
         if self._sync_callback is None:
             return
-        proto = self.sync_system.display_name
+        # the Protocol menu's FEC text for the FEC in use (was sync_system.display_name, "BitSchreiber/OOK" for every FEC)
+        proto = "BitSchreiber/" + {"OOK": "off (ook)", "RS": "rs(8,4)"}.get(self.proto.fec_type, "conv K=7, R=1/2")
         if info:
             proto = f"{proto} {info}"
         try:

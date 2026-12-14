@@ -471,8 +471,8 @@ class FHSSModem:
     def _rx_protocol_label(self) -> str:
         """Protocol label for sync indicator, reflecting RS detection."""
         if getattr(self, '_last_decode_used_rs', False):
-            return "FHSS/Conv+RS"
-        return "FHSS/Conv"
+            return "FHSS/conv K=7, R=1/2 + rs"
+        return "FHSS/conv K=7, R=1/2"
 
     def _emit_sync(self, synced: bool, score: float, extra: str = ""):
         with self._sync_lock:

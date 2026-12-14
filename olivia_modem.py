@@ -814,7 +814,10 @@ class OliviaModem:
         """Return label used by GUI sync indicator, e.g. 'Olivia 16/1000 WALSH'."""
         mode_tag = f"{self.mode.tones}/{int(self.mode.bandwidth_hz)}"
         fec = getattr(self.proto, "fec_handler", None)
-        fec_name = str(getattr(fec, "name", "")).strip().upper() if fec else ""
+        # the Protocol menu's FEC text: the preset key of the handler in use (the handler's own name is internal)
+        key = next((k for k, v in getattr(config, "OLIVIA_FEC_PRESETS", {}).items()
+                    if v[1] == type(fec).__name__), "")
+        fec_name = "conv K=7, R=1/2" if key == "VITERBI" else (key or str(getattr(fec, "name", "") if fec else "")).strip().lower()
         if fec_name:
             return f"Olivia {mode_tag}/{fec_name}"
         return f"Olivia {mode_tag}"

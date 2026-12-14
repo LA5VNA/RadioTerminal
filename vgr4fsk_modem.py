@@ -816,7 +816,7 @@ class VGR4FSKModem:
         if cb is None:
             return
         try:
-            proto = "VGR4FSK/V+G+RS"
+            proto = "VGR4FSK/conv K=7, R=1/2 + golay + rs" + (" + deep interleave" if self._fec_variant == "DI" else "")
             if extra:
                 proto = f"{proto} {extra}"
             cb(synced, float(score), proto, self._rx_freq)

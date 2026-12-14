@@ -11,15 +11,11 @@
 # See the GNU General Public License (LICENSE) for details.
 
 """
-RTTY protocol — Baudot (ITA2) coding + FEC block framing for RTTY-AM-FEC modem.
+RTTY protocol — Baudot (ITA2) coding for the RTTY modem.
 
-Handles conversion between text and Baudot 5-bit codes, FEC block
-assembly/disassembly, and color-coded decode output.
-
-Frame format per FEC block:
-  RS mode:      4 data chars + 3 pad chars + 32 AM parity bits + 3 null bits
-  VITERBI mode: 3 data chars + 10 pad chars + 64 coded AM bits + 1 null bit
-  DUAL mode:    4 data chars + 9 pad chars + 64 RS parity AM bits + 1 spare bit
+Handles conversion between text and Baudot 5-bit codes. The AM-parity block
+FECs (RS, VITERBI, DUAL) were removed 28.11.2026; what is left of their block
+framing is the number of codes a text is filled up to (fill_multiple).
 
 Independent of all other modem protocols (VGR4FSK, FHSS, CSS, Olivia, etc.).
 Ported from open-source RTTY code by LA5VNA.
@@ -57,58 +53,13 @@ INV_FIGS: Dict[int, str] = {v: k for k, v in CHAR_MAP_FIGS.items()}
 
 
 # ---------------------------------------------------------------------------
-#  Bit-level interleaver (DUAL mode)
+#  Fill multiple per FEC choice
 # ---------------------------------------------------------------------------
 
-def build_interleaver(depth: int, n: int = 64) -> Tuple[List[int], List[int]]:
-    """Build forward and inverse permutation tables for bit interleaving."""
-    d = max(1, depth)
-    cols = (n + d - 1) // d
-    perm = [0] * n
-    inv = [0] * n
-    for i in range(n):
-        row = i // cols
-        col = i % cols
-        out_pos = col * d + row
-        if out_pos >= n:
-            out_pos = i
-        perm[i] = out_pos
-        inv[out_pos] = i
-    return perm, inv
-
-
-def interleave_bits64(bits64: List[int], perm: List[int]) -> List[int]:
-    """Permute 64 bits via block interleaver (TX side)."""
-    if len(perm) <= 1:
-        return bits64
-    out = [0] * len(perm)
-    for i in range(len(perm)):
-        out[perm[i]] = bits64[i]
-    return out
-
-
-def deinterleave_bits64(bits64: List[int], inv: List[int]) -> List[int]:
-    """Inverse permutation of 64 bits (RX side)."""
-    if len(inv) <= 1:
-        return bits64
-    out = [0] * len(inv)
-    for i in range(len(inv)):
-        out[inv[i]] = bits64[i]
-    return out
-
-
-# ---------------------------------------------------------------------------
-#  FEC block parameters per mode
-# ---------------------------------------------------------------------------
-
-def get_fec_block_params(fec_mode: str) -> Tuple[int, int, int]:
-    """Return (data_chars, pad_chars, chars_per_block) for given FEC mode."""
-    if fec_mode == "VITERBI":
-        return 3, 10, 13
-    elif fec_mode == "DUAL":
-        return 4, 9, 13
-    else:  # RS
-        return 4, 3, 7
+def fill_multiple(fec_mode: str) -> int:
+    """text_to_baudot fills a text with shift codes up to a multiple of this many codes, so it is part of the
+    transmitted signal ("VITERBI" = the frame FEC in the sign of both tones: 3; plain RTTY: 4)."""
+    return 3 if fec_mode == "VITERBI" else 4
 
 
 # ---------------------------------------------------------------------------
@@ -116,19 +67,18 @@ def get_fec_block_params(fec_mode: str) -> Tuple[int, int, int]:
 # ---------------------------------------------------------------------------
 
 class RTTYProtocol:
-    """RTTY Baudot protocol with FEC block framing.
+    """RTTY Baudot protocol.
 
-    Converts between text and Baudot 5-bit codes, handles FEC block assembly.
+    Converts between text and Baudot 5-bit codes.
     """
 
-    def __init__(self, fec_mode: str = "DUAL"):
+    def __init__(self, fec_mode: str = "NONE"):
         self.fec_mode = fec_mode.upper()
-        self._data_chars, self._pad_chars, self._chars_per_block = \
-            get_fec_block_params(self.fec_mode)
+        self._fill = fill_multiple(self.fec_mode)
 
     # ------------------------------------------------------------------ TX
     def text_to_baudot(self, text: str) -> List[int]:
-        """Convert text to Baudot codes with shift tracking and block padding."""
+        """Convert text to Baudot codes with shift tracking, filled to a multiple of _fill codes."""
         text_upper = text.upper() + "\n"
         current_mode = 'LTRS'
         payload: List[int] = []
@@ -147,7 +97,7 @@ class RTTYProtocol:
                     current_mode = 'FIGS'
                 payload.append(CHAR_MAP_FIGS[ch])
 
-        while len(payload) % self._data_chars != 0:
+        while len(payload) % self._fill != 0:
             payload.append(LTRS_SHIFT if current_mode == 'LTRS' else FIGS_SHIFT)
 
         return payload

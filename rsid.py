@@ -315,12 +315,22 @@ def _populate_from_registry() -> None:
     # RSID_PRIMARY, so the detector matched it, but the NAME had no
     # RSID_NAME_TO_MODE entry: _on_rsid_detected logged [RSID:UNKNOWN] and
     # neither switched mode nor retuned. Map the name so a real RTTY
-    # station's RSID moves the receiver. FEC and speed stay empty — a plain
-    # fldigi RSID carries no RadioTerminal FEC variant, so RTTY_FEC_MODE is
-    # left untouched. (RTTY_50/75/ASCII are NOT mapped: other baud rates
-    # than this modem's fixed 45.45.)
+    # station's RSID moves the receiver. Since 28.11.2026 the FEC field is
+    # "NONE" (operator's order): code 39 is what plain RTTY sends, this
+    # program's FEC NONE included, and a FEC edition never sends it (its RSID
+    # is ESCAPE + 820..823), so a receiver left on a FEC goes to plain RTTY.
+    # Until then the field was empty and RTTY_FEC_MODE was left untouched.
+    # (RTTY_50/75/ASCII are NOT mapped: other baud rates than this modem's
+    # fixed 45.45.)
     if "RTTY" in RSID_MODE_REGISTRY:
-        name_map["RTTY_45"] = ("RTTY", "", "")
+        name_map["RTTY_45"] = ("RTTY", "NONE", "")
+        # Receive only (compatibility): 820 / 821 / 822 announced the FECs RS, STOPP (v177: VITERBI) and DUAL,
+        # removed 28.11.2026. An older station may still send them: the receiver knows the codes and goes to
+        # plain RTTY (FEC NONE). They are not in RADIOTERMINAL_MODE_MAP, so they are never sent. 821 keeps the
+        # label STOPP: today's VITERBI (823, the card) is another signal, so 821 must not name it.
+        for _code, _old in ((820, "RS"), (821, "STOPP"), (822, "DUAL")):
+            RSID_SECONDARY[_code] = f"RT_RTTY_{_old}"
+            name_map[f"RT_RTTY_{_old}"] = ("RTTY", "NONE", "")
 
 
 def get_rsid_for_system(

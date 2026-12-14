@@ -40,49 +40,49 @@ if len(sys.argv) > 1 and sys.argv[1] == "--capture":
 # Version history lives in Read_me_Changelog.txt, not in this file.
 # Increment APP_VERSION / APP_VERSION_DATE below on changes and add the
 # changelog entry there.
-APP_VERSION = 177
-APP_VERSION_DATE = "22.11.2026"
+APP_VERSION = 178
+APP_VERSION_DATE = "30.11.2026"
 
 # FEC protocols - brief overview for F1 help
 FEC_HELP_TEXT = """
 FEC PROTOCOLS - OVERVIEW
 ========================
 
-WALSH - Walsh-Hadamard / FHT (fldigi-compatible)
+walsh - Walsh-Hadamard / FHT (fldigi-compatible)
   7-bit ASCII, 64-symbol blocks, Fast Hadamard Transform.
   Advantages: fldigi-compatible, proven on HF, low overhead.
   Drawbacks: 7-bit ASCII only (no extended characters).
 
-RS - Reed-Solomon (8,4)
+rs - Reed-Solomon (8,4)
   Advantages: Simple, fast, good for short messages. Default choice.
   Drawbacks: Limited error correction.
 
-GOLAY - Golay (24,12)
+golay - Golay (24,12)
   Advantages: Good error correction, compatible with fldigi/SCAMP.
   Drawbacks: Fixed block sizes.
 
-VITERBI - Viterbi (K=7, R=1/2)
+conv K=7, R=1/2 - Convolutional code, constraint length 7, rate 1/2
   Advantages: Good for continuous streams, widely used in radio.
   Drawbacks: Higher computational load.
 
-TURBO - Turbo coding
+turbo - Turbo coding
   Advantages: Very strong error correction, near Shannon limit.
   Drawbacks: Heavier processing, added latency.
 
-LDPC - Low-Density Parity-Check
+ldpc - Low-Density Parity-Check
   Advantages: Strong performance, suitable for LF (e.g. 137 kHz).
   Drawbacks: Requires more computation.
 
-POLAR - Polar CRC-SCL (Polar + CRC + Successive Cancellation List)
+polar - Polar CRC-SCL (Polar + CRC + Successive Cancellation List)
   Advantages: Modern approach, good performance.
   Drawbacks: Newer, fewer external implementations.
 
-BCH - Bose-Chaudhuri-Hocquenghem
+bch - Bose-Chaudhuri-Hocquenghem
   Advantages: Good block error correction, flexible.
   Drawbacks: Performance depends on parameter choices.
 
-DEEP_FAST - Deep Space Fast (HF-friendly)
-  Concatenated RS + Viterbi, optimized for HF.
+deep_fast - Deep Space Fast (HF-friendly)
+  Concatenated Reed-Solomon + convolutional code, optimized for HF.
   Advantages: Faster lock and text on HF, still robust.
   Drawbacks: Weaker correction than full deep-space profile.
 
@@ -455,7 +455,7 @@ except ImportError as e:
     VGR4FSKModem = None
     print(f"VGR4FSK modules not available: {e}")
 
-# RTTY (Baudot FSK with AM-FEC: RS / Viterbi / DUAL) imports
+# RTTY (Baudot FSK, FEC NONE or VITERBI) imports
 try:
     from rtty_modem import RTTYModem
     RTTY_AVAILABLE = True
@@ -635,7 +635,7 @@ class RadioTerminalGui:
         self.root = root
         self.root.title(f"RadioTerminal  -  Version: {APP_VERSION}, {APP_VERSION_DATE}")
         self.root.resizable(True, True)  # Allow window resizing
-        self.root.minsize(620, 420)  # More flexible minimum size
+        self.root.minsize(660, 420)  # 660: the button row with the longest BitSchreiber FEC text is 645 px wide
         
         # Settings file path
         # Check if running as PyInstaller exe
@@ -1515,11 +1515,11 @@ class RadioTerminalGui:
     def toggle_fhss_rs(self) -> None:
         self.fhss_rs_enabled = not self.fhss_rs_enabled
         if hasattr(self, "fhss_rs_button"):
-            self.fhss_rs_button.config(text="RS: On" if self.fhss_rs_enabled else "RS: Off")
+            self.fhss_rs_button.config(text="rs: On" if self.fhss_rs_enabled else "rs: Off")
         if self.FHSS_modem is not None:
             self.FHSS_modem._rs_outer_enable = self.fhss_rs_enabled
         self.status_var.set(
-            "FHSS RS outer code: On" if self.fhss_rs_enabled else "FHSS RS outer code: Off"
+            "FHSS rs outer code: On" if self.fhss_rs_enabled else "FHSS rs outer code: Off"
         )
 
     def _update_fhss_rs_button_visibility(self) -> None:
@@ -1754,15 +1754,14 @@ class RadioTerminalGui:
 
     def _apply_bs_fec_state(self) -> None:
         fec_type = self.bs_fec_var.get() if hasattr(self, "bs_fec_var") else "OOK"
-        _labels = {"OOK": "FEC: Off", "VITERBI": "FEC: Viterbi", "RS": "FEC: RS"}
+        _shown = self._fec_text("BITSCHREIBER", fec_type if fec_type in ("VITERBI", "RS") else "OOK")
         if hasattr(self, "bs_fec_button"):
-            self.bs_fec_button.config(text=_labels.get(fec_type, "FEC: Off"))
+            self.bs_fec_button.config(text=f"FEC: {_shown}")
         if self.BS_modem is not None and hasattr(self.BS_modem, "proto") and self.BS_modem.proto is not None:
             self.BS_modem.proto.fec_type = fec_type
             if hasattr(self.BS_modem, "_rx"):
                 self.BS_modem._rx.crc_check_enabled = False
-        _status = {"OOK": "BitSchreiber FEC: Off", "VITERBI": "BitSchreiber FEC: Viterbi K=7 R=1/2", "RS": "BitSchreiber FEC: Reed-Solomon RS(8,4)"}
-        self.status_var.set(_status.get(fec_type, "BitSchreiber FEC: Off"))
+        self.status_var.set(f"BitSchreiber FEC: {_shown}")
 
     def _update_bs_fec_button_visibility(self) -> None:
         if not hasattr(self, "bs_fec_button"):
@@ -2310,7 +2309,7 @@ class RadioTerminalGui:
                     self._rsid_detected_freq = saved_freq
                     print(f"[RSID:DEFERRED_FREQ] restoring freq {saved_freq:.1f} Hz")
                 self._select_system_from_menu(deferred)
-                self.status_var.set(f"RSID: {deferred} FEC:{fec_type}" +
+                self.status_var.set(f"RSID: {deferred} FEC: {self._rsid_fec_text(target_up, fec_type)}" +
                                     (f" {olivia_speed}" if olivia_speed else ""))
                 return
             else:
@@ -2345,7 +2344,7 @@ class RadioTerminalGui:
                 self._rsid_deferred_mode = None
                 self._select_system_from_menu(target_mode)
             self.status_var.set(f"RSID: switched to {target_mode}" +
-                                (f" FEC:{fec_type}" if fec_type else "") +
+                                (f" FEC: {self._rsid_fec_text(target_up, fec_type)}" if fec_type else "") +
                                 (f" {olivia_speed}" if olivia_speed else ""))
         elif need_restart:
             print(f"[RSID:ACTION] RESTART {target_mode} (speed/FEC change)")
@@ -2355,7 +2354,7 @@ class RadioTerminalGui:
             if olivia_speed:
                 status_parts.append(olivia_speed)
             if fec_type:
-                status_parts.append(f"FEC:{fec_type}")
+                status_parts.append(f"FEC: {self._rsid_fec_text(target_up, fec_type)}")
             self.status_var.set(" ".join(status_parts))
         else:
             print(f"[RSID:ACTION] SAME_MODE {target_mode} (fec_changed={fec_changed})")
@@ -2401,7 +2400,7 @@ class RadioTerminalGui:
             if olivia_speed:
                 status_parts.append(olivia_speed)
             if fec_type:
-                status_parts.append(f"FEC:{fec_type}")
+                status_parts.append(f"FEC: {self._rsid_fec_text(target_up, fec_type)}")
             self.status_var.set(" ".join(status_parts))
             self._log_rsid_buffer_discard(self._rsid_switch_buffer,
                                           f"same-mode {target_mode}")
@@ -2641,7 +2640,7 @@ class RadioTerminalGui:
                     self.fhss_rs_enabled = want_rs
                     if hasattr(self, "fhss_rs_button"):
                         self.fhss_rs_button.config(
-                            text="RS: On" if want_rs else "RS: Off"
+                            text="rs: On" if want_rs else "rs: Off"
                         )
                     if self.FHSS_modem is not None:
                         self.FHSS_modem._rs_outer_enable = want_rs
@@ -2674,6 +2673,10 @@ class RadioTerminalGui:
                     if (mode_up == "VGR4FSK" and self.VGR4FSK_running
                             and hasattr(self, "shared_fec_var")):
                         self.shared_fec_var.set(self._vgr4fsk_label_for_variant(fec_up))
+                    # RTTY: the Protocol menu shows the FEC the RSID put into service (trace muted as above)
+                    if (mode_up == "RTTY" and getattr(self, "RTTY_running", False)
+                            and hasattr(self, "shared_fec_var")):
+                        self.shared_fec_var.set(self._rtty_fec_shown(fec_up))
         finally:
             self._rsid_fec_update = False
         return changed
@@ -2951,7 +2954,7 @@ class RadioTerminalGui:
             # "VGR" (RSID 810) or "DI" (811, deep-interleave variant, v123).
             return str(getattr(config, "VGR4FSK_FEC_VARIANT", "VGR") or "VGR").upper()
         if system_up == "RTTY":
-            return str(getattr(config, "RTTY_FEC_MODE", "DUAL")).upper()
+            return str(getattr(config, "RTTY_FEC_MODE", "NONE")).upper()
         if system_up == "LIGHTFHSS":
             return "RS"
         if system_up == "OLIVIA":
@@ -3016,7 +3019,7 @@ class RadioTerminalGui:
         self.fhss_crc_button = ttk.Button(button_frame, text="CRC: On", command=self.toggle_fhss_crc)
 
         self.fhss_rs_enabled = True
-        self.fhss_rs_button = ttk.Button(button_frame, text="RS: On", command=self.toggle_fhss_rs)
+        self.fhss_rs_button = ttk.Button(button_frame, text="rs: On", command=self.toggle_fhss_rs)
 
         self.bs_crc_enabled = True
         self.bs_crc_button = ttk.Button(button_frame, text="CRC: On", command=self.toggle_bs_crc)
@@ -3044,7 +3047,7 @@ class RadioTerminalGui:
         _bs_default_fec = str(getattr(config, "BS_FEC_TYPE", "VITERBI")).upper()
         self.bs_fec_enabled = _bs_default_fec != "OOK"
         self.bs_fec_var = tk.StringVar(value=_bs_default_fec)
-        _bs_label = {"OOK": "FEC: Off", "VITERBI": "FEC: Viterbi", "RS": "FEC: RS"}.get(_bs_default_fec, "FEC: Off")
+        _bs_label = "FEC: " + self._fec_text("BITSCHREIBER", _bs_default_fec if _bs_default_fec in ("VITERBI", "RS") else "OOK")
         self.bs_fec_button = ttk.Button(button_frame, text=_bs_label, command=self.toggle_bs_fec)
 
         audio_frame.columnconfigure(1, weight=1)
@@ -3550,6 +3553,7 @@ class RadioTerminalGui:
 
         system_name = (self.system_var.get() if hasattr(self, "system_var") else "OLIVIA").strip().upper()
         _mode_card = card_for(getattr(config, "RSID_MODE_REGISTRY", {}), system_name) or {}
+        fixed_fec = ""
 
         if system_name == "OLIVIA":
 
@@ -3576,47 +3580,58 @@ class RadioTerminalGui:
         elif system_name == "BITSCHREIBER":
             fec_values = []
             if hasattr(self, "bs_fec_var"):
-                modem_menu.add_radiobutton(
-                    label="FEC: Off (OOK)", variable=self.bs_fec_var, value="OOK",
-                    command=self._on_bs_fec_menu_changed)
-                modem_menu.add_radiobutton(
-                    label="FEC: Viterbi K=7 R=1/2", variable=self.bs_fec_var, value="VITERBI",
-                    command=self._on_bs_fec_menu_changed)
-                modem_menu.add_radiobutton(
-                    label="FEC: RS(8,4)", variable=self.bs_fec_var, value="RS",
-                    command=self._on_bs_fec_menu_changed)
+                for _bs_fec in ("OOK", "VITERBI", "RS"):
+                    modem_menu.add_radiobutton(
+                        label=f"FEC: {self._fec_text(system_name, _bs_fec)}", variable=self.bs_fec_var, value=_bs_fec,
+                        command=self._on_bs_fec_menu_changed)
 
         elif system_name == "_REMOVED_SOFTARQ_":  # SoftARQ removed
             # SoftARQ: Protocol menu should only expose ARQ/TS/Debug.
             fec_values = []
+        elif system_name in self._FEC_FIXED_TEXT:
+            # One fixed FEC, nothing to choose. These modes only hide the FEC field, so the list read below would
+            # be the previous mode's.
+            fec_values = []
+            fixed_fec = self._FEC_FIXED_TEXT[system_name]
         else:
             fec_values = list(self.shared_fec_combo["values"]) if hasattr(self, "shared_fec_combo") else []
 
+        if system_name in ("FHSS", "FHSS8") and fec_values:
+            # One fixed FEC too (RS on / off is their button). Their FEC field is hidden and keeps the previous
+            # mode's value, so a radio button on that field was never the checked one.
+            fixed_fec, fec_values = self._fec_text(system_name, fec_values[0]), []
+        if system_name == "CSS" and hasattr(self, "css_sf_var"):
+            fec_values = []   # HFCSS: the FEC choices are the three spreading-factor lines below
+
+        # The same pattern in every mode: the FEC choices first, each "FEC: <text>", then a separator, then the
+        # mode's own lines. A fixed FEC is one checked choice (as Rattlegram shows its own), on a variable only
+        # this menu uses: nothing is stored, compared or sent from it.
+        if fixed_fec:
+            if not hasattr(self, "fixed_fec_var"):
+                self.fixed_fec_var = tk.StringVar()
+            self.fixed_fec_var.set(fixed_fec)
+            modem_menu.add_radiobutton(label=f"FEC: {fixed_fec}", variable=self.fixed_fec_var, value=fixed_fec)
+
         fec_menu_var = self.ifkp_fec_var if system_name == "IFKP" else self.shared_fec_var
-        _fec_display = {"VITERBI": "CONV/Viterbi"}
+        # Menu text only (the radio button's value stays the FEC name): see _fec_text.
         for fec_name in fec_values:
-            display = _fec_display.get(fec_name, fec_name)
+            display = self._fec_text(system_name, fec_name)
             modem_menu.add_radiobutton(label=f"FEC: {display}", variable=fec_menu_var, value=str(fec_name))
 
         if system_name == "CSS" and hasattr(self, "css_sf_var"):
-            modem_menu.add_separator()
             for sf_val in (6, 7):
-                pg = 10 * __import__("math").log10(1 << sf_val)
                 if sf_val == 6:
-                    fec_gain = 10
-                    label = f"SF={sf_val}v  ({pg:.0f} dB + {fec_gain} dB Viterbi = {pg + fec_gain:.0f} dB)"
+                    label = f"FEC: {self._fec_text('CSS', 'VITERBI')}, SF={sf_val}"
                 else:
-                    fec_gain = 5
-                    label = f"SF={sf_val}  ({pg:.0f} dB + {fec_gain} dB Hamming = {pg + fec_gain:.0f} dB)"
+                    label = f"FEC: hamming, SF={sf_val}"
                 modem_menu.add_radiobutton(
                     label=label,
                     variable=self.css_sf_var,
                     value=str(sf_val),
                     command=self.on_css_sf_changed,
                 )
-            pg7 = 10 * __import__("math").log10(1 << 7)
             modem_menu.add_radiobutton(
-                label=f"SF=7v  ({pg7:.0f} dB + 10 dB Viterbi = {pg7 + 10:.0f} dB)",
+                label=f"FEC: {self._fec_text('CSS', 'VITERBI')}, SF=7",
                 variable=self.css_sf_var,
                 value="7V",
                 command=self.on_css_sf_changed,
@@ -3976,7 +3991,8 @@ class RadioTerminalGui:
         elif system_up == "CSS":
             sf = self.css_sf_var.get() if hasattr(self, "css_sf_var") else "7"
             parts.append(f"SF={sf}")
-            fec_tag = "Hamming" if sf == "7" else "Viterbi"
+            # the half of the menu text "conv K=7, R=1/2 / hamming" that the chosen SF uses
+            fec_tag = "hamming" if sf == "7" else self._fec_text("CSS", "VITERBI")
             parts.append(f"FEC: {fec_tag}")
             try:
                 bw = float(getattr(config, "CSS_BANDWIDTH_HZ", 500.0))
@@ -3985,7 +4001,7 @@ class RadioTerminalGui:
                 parts.append("BW: 500 Hz")
         elif system_up == "IFKP":
             fec = self.ifkp_fec_var.get() if hasattr(self, "ifkp_fec_var") else "VITERBI"
-            parts.append(f"FEC: {fec or 'VITERBI'}")
+            parts.append(f"FEC: {self._fec_text('IFKP', fec or 'VITERBI')}")
             try:
                 tones = int(getattr(config, "IFKP_NUM_TONES", 17))
                 bw = float(getattr(config, "IFKP_BANDWIDTH_HZ", 250.0))
@@ -3999,10 +4015,10 @@ class RadioTerminalGui:
             parts.append(f"Mode: {speed}")
             fec = self.shared_fec_var.get() if hasattr(self, "shared_fec_var") else ""
             if fec:
-                parts.append(f"FEC: {fec}")
+                parts.append(f"FEC: {self._fec_text('OLIVIA', fec)}")
         elif system_up in ("FHSS", "FHSS8"):
             _fec = (card_for(getattr(config, "RSID_MODE_REGISTRY", {}), system_up) or {}).get("fec_menu_values", ["Conv K=7 R=1/2"])
-            parts.append(f"FEC: {_fec[0]}")
+            parts.append(f"FEC: {self._fec_text(system_up, _fec[0])}")
             cfg = _build_fhss8_config(config) if system_up == "FHSS8" else config
             try:
                 nch = int(getattr(cfg, "FHSS_NUM_CHANNELS", 21))
@@ -4020,7 +4036,7 @@ class RadioTerminalGui:
             except Exception:
                 pass
         elif system_up == "RATTLEGRAM":
-            parts.append("COFDM Polar")
+            parts.append(self._fec_text("RATTLEGRAM", "POLAR"))
             try:
                 bw = float(getattr(config, "RATTLEGRAM_BANDWIDTH_HZ", 1600.0))
                 parts.append(f"BW: {bw:.0f} Hz")
@@ -4028,7 +4044,7 @@ class RadioTerminalGui:
             except Exception:
                 pass
         elif system_up == "RGHF":
-            parts.append("COFDM Polar (HF)")
+            parts.append(self._fec_text("RGHF", "POLAR") + " (HF)")
             try:
                 bw = float(getattr(config, "RGHF_BANDWIDTH_HZ", 1600.0))
                 parts.append(f"BW: {bw:.0f} Hz")
@@ -4036,11 +4052,13 @@ class RadioTerminalGui:
             except Exception:
                 pass
         elif system_up == "LIGHTFHSS":
-            parts.append("FEC: Turbo+RS(12,4)")
+            parts.append(f"FEC: {self._FEC_FIXED_TEXT['LIGHTFHSS']}")
+        elif system_up == "RGHFARQ":
+            parts.append(f"FEC: {self._FEC_FIXED_TEXT['RGHFARQ']}")
         elif system_up == "WINTORFEC":
             try:
                 wt_baud = int(getattr(config, "WINTORFEC_BAUD", 200))
-                parts.append(f"2-FSK {wt_baud} Bd / FEC K=9 R=1/2 + CRC-24")
+                parts.append(f"2-FSK {wt_baud} Bd / CRC-24 / FEC: {self._FEC_FIXED_TEXT['WINTORFEC']}")
             except Exception:
                 parts.append("2-FSK / FEC")
         elif system_up == "WINTOR":
@@ -4051,7 +4069,8 @@ class RadioTerminalGui:
             except Exception:
                 parts.append("2-FSK")
         elif system_up == "VGR4FSK":
-            parts.append("FEC: Viterbi+Golay+RS")
+            parts.append("FEC: " + self._fec_text("VGR4FSK", self._vgr4fsk_label_for_variant(
+                getattr(config, "VGR4FSK_FEC_VARIANT", "VGR"))))
             try:
                 baud = float(getattr(config, "VGR4FSK_BAUD_RATE", 50))
                 parts.append(f"4-FSK / {baud:.0f} baud")
@@ -4060,8 +4079,8 @@ class RadioTerminalGui:
             except Exception:
                 pass
         elif system_up == "RTTY":
-            fec = str(getattr(config, "RTTY_FEC_MODE", "DUAL")).upper()
-            parts.append(f"FEC: {fec}")
+            fec = str(getattr(config, "RTTY_FEC_MODE", "NONE")).upper()
+            parts.append(f"FEC: {self._fec_text('RTTY', self._rtty_fec_shown(fec))}")
             try:
                 baud = float(getattr(config, "RTTY_BAUD", 45.45))
                 parts.append(f"Baudot FSK / {baud:.2f} baud")
@@ -4086,7 +4105,7 @@ class RadioTerminalGui:
         else:
             fec = self.shared_fec_var.get() if hasattr(self, "shared_fec_var") else ""
             if fec:
-                parts.append(f"FEC: {fec}")
+                parts.append(f"FEC: {self._fec_text(system_up, fec)}")
 
         if hasattr(self, "callsign_var"):
             cs = self.callsign_var.get().strip()
@@ -4596,7 +4615,7 @@ class RadioTerminalGui:
             if hasattr(self, "sync_indicator_frame"):
                 self.sync_indicator_frame.pack(side=tk.LEFT)
                 fec_name = str(getattr(config, "IFKP_FEC_NAME", "") or "").strip().upper()
-                label = f"IFKP/{fec_name}" if fec_name else "IFKP"
+                label = f"IFKP/{self._fec_text('IFKP', fec_name)}" if fec_name else "IFKP"
                 cur_text = self.sync_indicator_label.cget("text") if hasattr(self, "sync_indicator_label") else ""
                 if not cur_text.startswith("OK SYNC"):
                     self.sync_indicator_label.config(
@@ -4928,7 +4947,7 @@ class RadioTerminalGui:
 
             fec_handler_name = type(self.Olivia_modem.proto.fec_handler).__name__
             fec_cfg_name = getattr(config, "OLIVIA_FEC_NAME", "?")
-            self.status_var.set(f"Olivia started - FEC: {fec_cfg_name} ({fec_handler_name})")
+            self.status_var.set(f"Olivia started - FEC: {self._fec_text('OLIVIA', fec_cfg_name)}")
 
             if hasattr(self, "sync_indicator_frame"):
                 self._hide_sync_indicator()
@@ -5142,6 +5161,70 @@ class RadioTerminalGui:
             self._schedule_start_system("VGR4FSK", delay_ms=220)
         self._update_mode_summary()
 
+    def _rtty_fec_values(self) -> list:
+        """The RTTY FEC choices: the registry card's fec_variants (NONE and VITERBI), as config.RTTY_FEC_MODE holds them."""
+        card = (getattr(config, "RSID_MODE_REGISTRY", {}) or {}).get("RTTY", {}) or {}
+        return list(card.get("fec_variants", {}) or {"NONE": {}})
+
+    def _rtty_fec_shown(self, fec) -> str:
+        """The value the hidden FEC field holds for an RTTY FEC choice: NONE is ORDINARY (the text shown is _fec_text)."""
+        return "ORDINARY" if fec == "NONE" else fec
+
+    # The text shown after "FEC:" in the Protocol menu, the status lines and on the BitSchreiber button. Display
+    # only: the value behind it (FEC name or card string) is never changed. Looked up as (mode, value), then
+    # value; anything else is the value in lower case. K=7, R=1/2 is fec_viterbi.ViterbiK7R12; RTTY's own K=7
+    # code sends only part of its parity bits (rtty_modem._vp_layout).
+    _FEC_TEXT = {
+        "ORDINARY": "none",
+        "VITERBI": "conv K=7, R=1/2",
+        ("RTTY", "VITERBI"): "conv K=7, R=1/2 punctured",
+        "Conv K=7 R=1/2": "conv K=7, R=1/2",
+        "Viterbi/Hamming": "conv K=7, R=1/2 / hamming",
+        "Viterbi+Golay+RS": "conv K=7, R=1/2 + golay + rs",
+        "Viterbi+Golay+RS + deep interleave": "conv K=7, R=1/2 + golay + rs + deep interleave",
+        ("BITSCHREIBER", "OOK"): "off (ook)",
+        ("BITSCHREIBER", "RS"): "rs(8,4)",
+        # FEC names only an RSID code carries (_rsid_fec_text): the mode's menu text, or the half of it that is meant
+        ("LIGHTFHSS", "RS"): "rs(12,4)",
+        ("LIGHTFHSS", "TURBO"): "turbo R=1/3",
+        ("RATTLEGRAM", "POLAR"): "cofdm (bch+polar)",
+        ("RGHF", "POLAR"): "cofdm (bch+polar)",
+    }
+    # Modes with one fixed FEC and no choice: the one checked Protocol-menu line, and the status line where it has one.
+    _FEC_FIXED_TEXT = {
+        "RGHFARQ": "polar R=1/3",                # 85-byte frame + CRC-32 = 712 of 2048 polar bits (rghf_modem._MODE_TABLE)
+        "LIGHTFHSS": "rs(12,4) / turbo R=1/3",   # RS up to 4 characters, turbo above (lightfhss_protocol.encode_text)
+        "WINTOR": "none",
+        "WINTORFEC": "conv K=9, R=1/2",          # wintorfec_conv.CONSTRAINT_LENGTH, GEN_POLY_OCTAL
+    }
+
+    def _fec_text(self, mode, value) -> str:
+        return self._FEC_TEXT.get((mode, value)) or self._FEC_TEXT.get(value) or str(value).lower()
+
+    def _rsid_fec_text(self, mode, fec) -> str:
+        """The text after "FEC:" in the RSID status lines, for the FEC name an RSID code carries (mode in upper case)."""
+        if mode == "CSS":       # as css_sync.get_css_sync_system picks the chain: "RS" is Hamming at SF7 only
+            sf = int(getattr(config, "CSS_SPREADING_FACTOR", 7) or 7)
+            return self._fec_text("CSS", "VITERBI") if sf == 6 or (sf == 7 and fec == "VITERBI") else "hamming"
+        if mode == "VGR4FSK":   # the code carries the variant (VGR / DI), the menu shows its label
+            fec = self._vgr4fsk_label_for_variant(fec)
+        return self._fec_text(mode, fec)
+
+    def on_rtty_fec_changed(self):
+        """Callback when the RTTY FEC changes - the modem reads it at construction, so restart if running."""
+        if self.loading_settings or self._sync_ui_update_in_progress or self._rsid_fec_update:
+            return
+        shown = (self.shared_fec_var.get() or "").upper().strip()
+        fec = next((f for f in self._rtty_fec_values() if self._rtty_fec_shown(f) == shown), None)
+        if fec is None:
+            return
+        config.RTTY_FEC_MODE = fec
+        if self.RTTY_running:
+            self._cancel_pending_system_start()
+            self.stop_rtty()
+            self._schedule_start_system("RTTY", delay_ms=220)
+        self._update_mode_summary()
+
     def on_css_sf_changed(self, *_args):
         """Callback when HFCSS spreading factor changes - update config and restart."""
         if self.loading_settings or self._sync_ui_update_in_progress:
@@ -5166,7 +5249,7 @@ class RadioTerminalGui:
             if hasattr(self, "sync_indicator_frame"):
                 self.sync_indicator_frame.pack(side="left")
                 self.sync_indicator_label.config(
-                    text=f"Switching to SF={'7v' if variant == 'VITERBI' else sf}...",
+                    text=f"Switching to FEC: {self._rsid_fec_text('CSS', variant)}, SF={sf}...",
                     foreground="#D08000",
                 )
             self._schedule_start_system("CSS", delay_ms=120)
@@ -5616,11 +5699,12 @@ class RadioTerminalGui:
                 if hasattr(self, 'shared_fec_combo'):
                     self.shared_fec_combo.configure(textvariable=self.shared_fec_var)
                     self.shared_fec_combo.grid()
-                    _rtty_fec = str(getattr(config, "RTTY_FEC_MODE", "DUAL")).upper()
-                    self.shared_fec_combo['values'] = [_rtty_fec]
+                    # every choice, not only the current one: a single value made a radio button nothing can clear
+                    self.shared_fec_combo['values'] = [self._rtty_fec_shown(f) for f in self._rtty_fec_values()]
                 if hasattr(self, 'shared_fec_var'):
-                    _rtty_fec = str(getattr(config, "RTTY_FEC_MODE", "DUAL")).upper()
-                    self.shared_fec_var.set(_rtty_fec)
+                    _rtty_fec = str(getattr(config, "RTTY_FEC_MODE", "NONE")).upper()
+                    self.shared_fec_var.set(self._rtty_fec_shown(_rtty_fec))
+                    self.shared_fec_var.trace_add('write', lambda *args: self.on_rtty_fec_changed())
                 if hasattr(self, 'mode_opts_row'):
                     self.mode_opts_row.grid_remove()
 
@@ -7987,10 +8071,11 @@ class RadioTerminalGui:
                                 if up.startswith("OLIVIA"):
                                     protocol_label = ""
                                 elif not up.startswith("IFKP"):
-                                    protocol_label = f"IFKP/{protocol_label}"
+                                    _fec, _, _info = protocol_label.partition(" ")   # the FEC handler's name, then the modem's note
+                                    protocol_label = f"IFKP/{self._fec_text('IFKP', _fec.upper())}" + (f" {_info}" if _info else "")
                             if not protocol_label:
                                 fec_name = str(getattr(config, "IFKP_FEC_NAME", "") or "").strip().upper()
-                                protocol_label = f"IFKP/{fec_name}" if fec_name else "IFKP"
+                                protocol_label = f"IFKP/{self._fec_text('IFKP', fec_name)}" if fec_name else "IFKP"
                             sync_text_parts.append(f"[{protocol_label}]")
                             if freq_hz is not None:
                                 sync_text_parts.append(f"@{freq_hz:.1f}Hz")
@@ -8840,7 +8925,7 @@ class RadioTerminalGui:
             if hasattr(self, "sync_indicator_frame"):
                 self.sync_indicator_frame.pack(side=tk.LEFT)
                 fec_name = str(getattr(config, "BS_FEC_TYPE", "") or "").strip().upper()
-                label = f"BS/{fec_name}" if fec_name else "BS"
+                label = f"BS/{self._fec_text('BITSCHREIBER', fec_name)}" if fec_name else "BS"
                 cur_text = self.sync_indicator_label.cget("text") if hasattr(self, "sync_indicator_label") else ""
                 if not cur_text.startswith("OK SYNC"):
                     self.sync_indicator_label.config(
@@ -9859,7 +9944,8 @@ class RadioTerminalGui:
                 if not cur_text.startswith("OK SYNC"):
                     self.sync_indicator_label.config(
                         text="OK SYNC [VGR4FSK]", foreground="green")
-            self.set_rx_status("VGR4FSK: V+G+RS")
+            self.set_rx_status("VGR4FSK: " + self._fec_text(
+                "VGR4FSK", self._vgr4fsk_label_for_variant(getattr(config, "VGR4FSK_FEC_VARIANT", "VGR"))))
             self._cancel_vgr4fsk_sync_clear_job()
             self._vgr4fsk_sync_clear_token += 1
             token = self._vgr4fsk_sync_clear_token
@@ -9931,7 +10017,7 @@ class RadioTerminalGui:
             print(f"[VGR4FSK RX Resume Error] {e}")
 
     # ===================================================================
-    #  RTTY — Baudot FSK with AM-FEC (Legacy)
+    #  RTTY — Baudot FSK, plain or with the frame FEC (Legacy menu)
     # ===================================================================
 
     def start_rtty(self):
@@ -10053,6 +10139,14 @@ class RadioTerminalGui:
                         self._rxview.emit((n_remove, data), replace="inplace")
                     elif data:
                         self._rxview.emit(data, status="green")
+                elif event == "frame":
+                    # A frame with a correct CRC replaces only its own text. data = (characters to take
+                    # away from the end of the window, the frame text, the later live characters to put back)
+                    n_remove, frame_text, tail = data
+                    self.text_queue.put(("remove_dots", ""))
+                    self._rxview.emit((n_remove, frame_text), replace="inplace")
+                    if tail:
+                        self._rxview.emit(tail)
 
             self.RTTY_modem.set_progress_callback(on_progress)
 
@@ -14052,7 +14146,7 @@ class RadioTerminalGui:
 
                     fec_tx_name = type(self.Olivia_modem.proto.fec_handler).__name__
                     self.root.after(0, lambda: self.status_var.set(
-                        f"TX Olivia FEC: {getattr(config, 'OLIVIA_FEC_NAME', '?')} ({fec_tx_name})"))
+                        f"TX Olivia FEC: {self._fec_text('OLIVIA', getattr(config, 'OLIVIA_FEC_NAME', '?'))}"))
 
                     olivia_sr = float(config.OLIVIA_SAMPLE_RATE)
                     # v140: the RSID announces the canonical centre of the TX bin
@@ -16061,6 +16155,14 @@ class RadioTerminalGui:
                         config.VGR4FSK_FEC_VARIANT = (
                             "DI" if str(vgr_variant).strip().upper() == "DI" else "VGR")
 
+                    # Load the RTTY FEC choice. FASE (the name of 28.11.2026) and VITERBI both load as VITERBI; an
+                    # unknown or removed value (RS, STOPP, DUAL) keeps the config.py default
+                    rtty_fec = str(settings.get('rtty_fec_mode') or "").strip().upper()
+                    if rtty_fec == "FASE":
+                        rtty_fec = "VITERBI"
+                    if rtty_fec in self._rtty_fec_values():
+                        config.RTTY_FEC_MODE = rtty_fec
+
                     # Load Olivia speed mode
                     olivia_speed = settings.get('olivia_speed_mode')
                     if olivia_speed and hasattr(self, 'olivia_speed_var'):
@@ -16301,6 +16403,10 @@ class RadioTerminalGui:
             # the shared FEC label, which other modes overwrite on their way in.
             settings['vgr4fsk_fec_variant'] = str(
                 getattr(config, "VGR4FSK_FEC_VARIANT", "VGR") or "VGR").upper()
+
+            # Save the RTTY FEC choice (config.RTTY_FEC_MODE: the Protocol menu or the last RSID acted on)
+            settings['rtty_fec_mode'] = str(
+                getattr(config, "RTTY_FEC_MODE", "NONE") or "NONE").upper()
 
             # Save Olivia speed mode
             if hasattr(self, 'olivia_speed_var'):
@@ -16831,9 +16937,7 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
             ("RATTLEGRAM", {}, "RATTLEGRAM/POLAR"),
             ("RGHF", {}, "RGHF/POLAR"),
             ("VGR4FSK", {}, "VGR4FSK/VGR"),
-            ("RTTY", {"rtty_fec": "RS"}, "RTTY/RS"),
             ("RTTY", {"rtty_fec": "VITERBI"}, "RTTY/VITERBI"),
-            ("RTTY", {"rtty_fec": "DUAL"}, "RTTY/DUAL"),
             ("LIGHTFHSS", {}, "LIGHTFHSS/RS"),
         ]
         SWEEP += [("OLIVIA", {"olivia_speed": s, "shared_fec": ""}, f"OLIVIA {s}")
@@ -17099,9 +17203,8 @@ def _auto_test_setup(root: "tk.Tk", app: "RadioTerminalGui", args) -> None:
             ("RGHF", {}, "RGHF/POLAR"),
             ("VGR4FSK", {"vgr_fec": "VGR"}, "VGR4FSK/VGR"),
             ("VGR4FSK", {"vgr_fec": "DI"}, "VGR4FSK/DI"),
-            ("RTTY", {"rtty_fec": "RS"}, "RTTY/RS"),
+            ("RTTY", {"rtty_fec": "NONE"}, "RTTY/NONE"),
             ("RTTY", {"rtty_fec": "VITERBI"}, "RTTY/VITERBI"),
-            ("RTTY", {"rtty_fec": "DUAL"}, "RTTY/DUAL"),
             ("LIGHTFHSS", {}, "LIGHTFHSS/RS"),
         ]
         SWEEP += [("OLIVIA", {"olivia_speed": s, "shared_fec": ""}, f"OLIVIA {s}")

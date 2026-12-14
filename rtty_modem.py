@@ -11,13 +11,12 @@
 # See the GNU General Public License (LICENSE) for details.
 
 """
-RTTY modem — Baudot FSK with AM-FEC (RS / Viterbi / DUAL modes).
+RTTY modem — Baudot FSK, plain (FEC NONE) or with the frame FEC in the sign of both tones (FEC VITERBI).
 
 Operates at 44100 Hz sample rate, 45.45 baud, MARK 1585 Hz / SPACE 1415 Hz.
-FEC modes: RS(8,4), Viterbi K=7 R=1/2, DUAL RS(12,4) with coherent AM detection.
-Wiener filter for noise reduction, Hilbert discriminator for ISI mitigation.
-
-Net data rate ~3.5 char/s (RS), ~1.4 char/s (Viterbi), ~1.9 char/s (DUAL).
+The AM-parity FECs (RS, the old VITERBI, DUAL) and the stop bit edition of the frame FEC (STOPP) were removed 28.11.2026.
+Receive: rtty_rx18.py (RTTY_RX18, the default). The start-stop receiver in this file (Wiener filter for noise
+reduction, Hilbert discriminator for ISI mitigation) runs only with RTTY_RX18 = False.
 
 Public API (mirrors VGR4FSKModem / FHSSModem):
   modulate(text)          → np.ndarray  (TX audio)
@@ -70,15 +69,9 @@ except ImportError:
 
 from rtty_protocol import (
     RTTYProtocol, LTRS_SHIFT, FIGS_SHIFT,
-    build_interleaver, interleave_bits64, deinterleave_bits64,
-    get_fec_block_params,
+    fill_multiple, INV_LTRS, INV_FIGS,
 )
-from fec_rs import ReedSolomon84Enhanced, ReedSolomon124Enhanced
-
-try:
-    from fec_viterbi import ViterbiK7R12
-except ImportError:
-    ViterbiK7R12 = None
+from rtty_rx18 import Rx18Stream
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +105,7 @@ def _get_energy(signal: np.ndarray, freq: float, fs: float) -> float:
 # ===========================================================================
 
 class RTTYModem:
-    """RTTY modem with AM-FEC (RS / Viterbi / DUAL).
+    """RTTY modem: plain RTTY (FEC NONE) or the frame FEC in the sign of both tones (FEC VITERBI).
 
     Public API mirrors VGR4FSKModem:
       modulate(text)          → np.ndarray  (TX audio)
@@ -138,39 +131,32 @@ class RTTYModem:
         self._tx_mark_freq: float = self.mark_freq
         self._tx_space_freq: float = self.space_freq
         self.tx_volume: float = float(getattr(cfg, "RTTY_TX_VOLUME", 0.05))
-        self.fec_mode: str = str(getattr(cfg, "RTTY_FEC_MODE", "DUAL")).upper()
-        self.am_depth: float = float(getattr(cfg, "RTTY_AM_DEPTH", 0.25))
-        self.am_depth_dual: float = float(getattr(cfg, "RTTY_AM_DEPTH_DUAL", 0.25))
+        # RTTY_FEC_MODE holds the FEC choice: NONE (plain RTTY, shown as none; the hidden FEC field holds ORDINARY) or VITERBI, the frame FEC (_vp_*)
+        # that carries its bits in the sign of both tones (named FASE 28.11.2026). Every other name is read as NONE:
+        # RS, STOPP and DUAL were removed 28.11.2026 and may still sit in a script (FASE too since 29.11.2026)
+        self.fec_name: str = str(getattr(cfg, "RTTY_FEC_MODE", "NONE")).upper()
+        if self.fec_name != "VITERBI":
+            self.fec_name = "NONE"
+        self.fec_mode: str = self.fec_name
         self.tx_preamble_s: float = float(getattr(cfg, "RTTY_TX_PREAMBLE_S", 1.2))
         self.tx_postamble_s: float = float(getattr(cfg, "RTTY_TX_POSTAMBLE_S", 0.4))
-        # FIGS again after a space in figures, for unshift-on-space receivers (fldigi); VITERBI has its own switch
+        # FIGS again after a space in figures, for unshift-on-space receivers (fldigi); both FEC choices
         self.tx_figs_after_space: bool = bool(getattr(cfg, "RTTY_TX_FIGS_AFTER_SPACE", False))
-        self.tx_figs_after_space_viterbi: bool = bool(getattr(cfg, "RTTY_TX_FIGS_AFTER_SPACE_VITERBI", False))
 
         # RX state machine
         self.lock_valid_needed: int = int(getattr(cfg, "RTTY_LOCK_VALID_NEEDED", 3))
         self.unlock_invalid_needed: int = int(getattr(cfg, "RTTY_UNLOCK_INVALID_NEEDED", 6))
         self.no_char_timeout_steps: int = int(getattr(cfg, "RTTY_NO_CHAR_TIMEOUT_STEPS", 80))
-        self.lockout_after_decode_s: float = float(getattr(cfg, "RTTY_LOCKOUT_AFTER_DECODE_S", 1.0))
-        self.lockout_min_chars: int = int(getattr(cfg, "RTTY_LOCKOUT_MIN_CHARS", 5))
         self.stop_bit_bypass_fsk_thr: float = float(getattr(cfg, "RTTY_STOP_BIT_BYPASS_FSK_THR", 0.85))
         self.stop_bit_bypass_amp_frac: float = float(getattr(cfg, "RTTY_STOP_BIT_BYPASS_AMP_FRAC", 0.20))
         self.am_adaptive_ref_window: int = int(getattr(cfg, "RTTY_AM_ADAPTIVE_REF_WINDOW", 5))
         # v138 acquisition gates (RX only, the TX signal and the FEC are untouched):
-        # a relative squelch on the lock scratchpad, a one-frame spacing test on
-        # the lock chain, and a post-decode lockout that follows only a message
-        # that ended. See _sq_track / _sq_pass / _lock_chain_ok and _flush_decode.
+        # a relative squelch on the lock scratchpad and a one-frame spacing test on
+        # the lock chain. See _sq_track / _sq_pass / _lock_chain_ok.
         self.squelch_db: float = float(getattr(cfg, "RTTY_SQUELCH_DB", 9.0))
         self.squelch_rise_db_s: float = float(getattr(cfg, "RTTY_SQUELCH_RISE_DB_S", 3.0))
         self.lock_min_conf: float = float(getattr(cfg, "RTTY_LOCK_MIN_CONF", 0.90))
         self.lock_contig_tol_bits: float = float(getattr(cfg, "RTTY_LOCK_CONTIG_TOL_BITS", 0.35))
-
-        # RS erasure
-        self.rs_fsk_erasure_thr: float = float(getattr(cfg, "RTTY_RS_FSK_ERASURE_THR", 0.10))
-        self.rs_am_erasure_thr: float = float(getattr(cfg, "RTTY_RS_AM_ERASURE_THR", 0.30))
-        self.rs_max_erasures: int = int(getattr(cfg, "RTTY_RS_MAX_ERASURES", 4))
-        self.fec_fsk_trust_conf: float = float(
-            getattr(cfg, "RTTY_FEC_FSK_TRUST_CONF", 0.80))
 
         # Noise profiling
         self.noise_profile_min_samples: int = int(getattr(cfg, "RTTY_NOISE_PROFILE_MIN_SAMPLES", 5))
@@ -181,10 +167,6 @@ class RTTYModem:
         self.wiener_overlap: int = int(getattr(cfg, "RTTY_WIENER_OVERLAP", 512))
         self.wiener_alpha: float = float(getattr(cfg, "RTTY_WIENER_ALPHA", 3.0))
         self.wiener_beta: float = float(getattr(cfg, "RTTY_WIENER_BETA", 0.02))
-
-        # Interleaver (DUAL mode)
-        self.dual_interleave_depth: int = int(getattr(cfg, "RTTY_DUAL_INTERLEAVE_DEPTH", 8))
-        self._ilv_perm, self._ilv_inv = build_interleaver(self.dual_interleave_depth, 64)
 
         # Progress callback
         self._dot_every: int = int(getattr(cfg, "RTTY_DOT_EVERY_CHARS", 4))
@@ -198,19 +180,8 @@ class RTTYModem:
         self._center_freq: float = (self.mark_freq + self.space_freq) / 2.0
         self._freq_shift: float = abs(self.mark_freq - self.space_freq) / 2.0
 
-        # FEC codecs
-        self._rs_codec_84 = ReedSolomon84Enhanced()
-        self._rs_codec_124 = ReedSolomon124Enhanced()
-        self._rs_codec = self._rs_codec_124 if self.fec_mode == "DUAL" else self._rs_codec_84
-        self._viterbi_codec = ViterbiK7R12() if ViterbiK7R12 is not None else None
-        if self.fec_mode == "VITERBI" and self._viterbi_codec is None:
-            self.fec_mode = "RS"
-            self._rs_codec = self._rs_codec_84
-
-        # FEC block params
-        self._data_chars, self._pad_chars, self._chars_per_block = \
-            get_fec_block_params(self.fec_mode)
-        self.vp_phase: float = float(getattr(cfg, "RTTY_VITERBI_PHASE", 45.0))    # degrees each tone's phase is shifted
+        # How many codes a text is filled up to (VITERBI 3, NONE 4), see RTTYProtocol.text_to_baudot
+        self._fill: int = fill_multiple(self.fec_mode)
 
         # Bandpass filter
         self._bp_sos = None
@@ -240,17 +211,27 @@ class RTTYModem:
         self.show_line_breaks: bool = bool(getattr(cfg, "RTTY_SHOW_LINE_BREAKS", True))
         # a CR with no LF after it (LF lost in noise) is shown as a space
         self.lone_cr_as_space: bool = bool(getattr(cfg, "RTTY_LONE_CR_AS_SPACE", True))
-        # FEC text only when the FEC proved itself: confirmed-block cover and FEC/FSK length limits
-        self.fec_proven_only: bool = bool(getattr(cfg, "RTTY_FEC_PROVEN_ONLY", True))
-        self.fec_proven_cover: float = float(getattr(cfg, "RTTY_FEC_PROVEN_COVER", 0.0))
-        self.fec_proven_len: float = float(getattr(cfg, "RTTY_FEC_PROVEN_LEN", 0.2))
-        # VITERBI: a trusted figure the ghost fix made LTRS is kept when a real LTRS follows it in the FEC text
-        self.viterbi_keep_figure: bool = bool(getattr(cfg, "RTTY_VITERBI_KEEP_FIGURE", True))
-        # RS: where the ghost fix changed a code the RS output stands, not the FSK code
-        self.rs_ghost_to_fec: bool = bool(getattr(cfg, "RTTY_RS_GHOST_TO_FEC", True))
-        # VITERBI: the same, the Viterbi output stands where the ghost fix changed a code
-        self.viterbi_ghost_to_fec: bool = bool(getattr(cfg, "RTTY_VITERBI_GHOST_TO_FEC", True))
-        self._ghost_made: set = set()
+        # RTTY_RX18: plain RTTY (FEC NONE) and the live text under VITERBI are read by the receive chain in
+        # rtty_rx18.py; off = the start-stop receiver below
+        # VITERBI: the sign of both tones, turned at a start edge, carries the frame FEC's bits (stop bit fixed 1.5).
+        # The corrected display: a frame replaces only its own live text, a frame whose CRC fails is never shown
+        self._own_on: bool = self.fec_name == "VITERBI"
+        self._n_in = 0               # input samples the start-stop path / rtty_rx18 have been given
+        self._live: list = []        # (start sample, character) of the last characters on screen, line breaks included
+        self._fsk_pos: list = []     # start sample of every character of _fsk_output_string
+        self._ch_pos = 0.0           # start sample of the character being added
+        self._rx18_pos: list = []    # start samples of the rtty_rx18 text being emitted
+        self._rx18_t0 = 0
+        self._own_until = -1.0       # live characters that start before this belong to a frame already shown
+        self._rx18_on: bool = bool(getattr(cfg, "RTTY_RX18", False))
+        self._rx18_gate: float = float(getattr(cfg, "RTTY_RX18_GATE", 0.16))
+        self._rx18_own: float = float(getattr(cfg, "RTTY_RX18_OWN", 0.30))
+        self._rx18_idle_s: float = float(getattr(cfg, "RTTY_RX18_IDLE_S", 2.0))
+        # 18b: a character is not shown when the power between the two tones is over this share of the on-power
+        # (the ID tones before a transmission were shown as characters); 0 = the check is off
+        self._rx18_mid: float = float(getattr(cfg, "RTTY_RX18_MID", 0.25))
+        # 18b: nor when the band power fills less than this share of the 1 s window (a click in silence); 0 = off
+        self._rx18_dense: float = float(getattr(cfg, "RTTY_RX18_DENSE", 0.10))
 
         self._sq_floor = None
         self._sq_steps = 0
@@ -262,20 +243,19 @@ class RTTYModem:
         if self.fec_mode == "VITERBI":
             self._vp = None
         self._buffer = np.array([], dtype=np.float32)
+        self._rx18 = None            # built on the first block, so a new centre frequency or a reset starts it afresh
+        self._rx18_text = ""
+        self._rx18_idle = 0
         self._locked = False
         self._scratchpad: List[tuple] = []
         self._ul_gap = 0
         self._rx_fsk_chars: List[int] = []
-        self._rx_am_bits: List[int] = []
-        self._rx_am_conf: List[float] = []
-        self._rx_fsk_conf: List[float] = []
         self._fsk_output_string = ""
         self._fsk_emitted_len = 0
         self._fsk_loud_len = 0
         self._current_mode = 'LTRS'
         self._invalid_run = 0
         self._no_char_steps = 0
-        self._samples_to_skip = 0
         self._ref_amp_history: List[float] = []
         self._cr_waiting = False     # a CR is waiting for the next character (lone_cr_as_space)
         self._noise_e_mark: List[float] = []
@@ -293,7 +273,6 @@ class RTTYModem:
         # warm-up bypass on every turn (a test run showed junk locks at
         # conf 0.500 / 0.951 right after TX). It is set once in __init__.
         self._steps_since_char = 0
-        self._flush_reason = ""
         self._fec_ind_reset()
         self._reset_bp_state()
         self._wiener_apply_pending()
@@ -417,7 +396,7 @@ class RTTYModem:
         if cb is None:
             return
         try:
-            proto = f"RTTY/{self.fec_mode}"
+            proto = "RTTY/" + ("none" if self.fec_name == "NONE" else "conv K=7, R=1/2 punctured")   # the Protocol menu's FEC text
             if synced and getattr(self, "_fec_ind_on", False):
                 extra = f"{extra} FEC".strip()
             if extra:
@@ -433,6 +412,14 @@ class RTTYModem:
     def _emit_progress(self, event: str, data: str = ""):
         if self.fec_mode == "VITERBI" and self._vp_hold_event(event, data):
             return
+        if self._own_on and event == "text":             # the screen's live characters, with where each one started
+            pos = self._rx18_pos if self._rx18_on else self._fsk_pos[self._fsk_emitted_len:]
+            self._live += list(zip((list(pos) + [self._ch_pos] * len(data))[:len(data)], data))
+        elif self._own_on and event == "start":          # the screen shows a line break there
+            self._live.append((self._live[-1][0] if self._live else 0.0, "\n"))
+        elif self._own_on and event == "done":
+            data = ""                                    # the live text stands as shown: only a frame replaces text
+        del self._live[:-4000]                           # a frame takes characters away counted from the screen's end
         with self._progress_lock:
             cb = self._progress_callback
         if cb is None:
@@ -465,6 +452,7 @@ class RTTYModem:
         self._center_freq = freq_hz
         self._freq_shift = abs(self.mark_freq - self.space_freq) / 2.0
         self._rebuild_bandpass()
+        self._rx18 = None
         _REF_CACHE.clear()
         self._log("FREQ", f"set_center_freq {old:.1f} -> {freq_hz:.1f} Hz "
                   f"(M:{self.mark_freq:.1f}/S:{self.space_freq:.1f})")
@@ -483,99 +471,16 @@ class RTTYModem:
     # ===================================================================
 
     def modulate(self, text: str, fec_type: str = "") -> np.ndarray:
-        """Generate RTTY audio signal from text."""
-        if self.fec_mode == "VITERBI":
-            return self._vp_modulate(text)
-        baudot_payload = self._tx_payload(text)
-
-        tx_fsk_chars: List[int] = []
-        tx_am_bits: List[int] = []
-        current_tx_mode = 'LTRS'
-
-        for i in range(0, len(baudot_payload), self._data_chars):
-            chunk = baudot_payload[i:i + self._data_chars]
-            for c in chunk:
-                if c == LTRS_SHIFT:
-                    current_tx_mode = 'LTRS'
-                elif c == FIGS_SHIFT:
-                    current_tx_mode = 'FIGS'
-
-            pad_char = LTRS_SHIFT if current_tx_mode == 'LTRS' else FIGS_SHIFT
-
-            if self.fec_mode == "DUAL":
-                tx_am_bits.extend(self._encode_dual_am(chunk))
-            elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-                coded_bytes = self._viterbi_codec.encode(list(chunk))
-                for p in coded_bytes:
-                    for bit in range(7, -1, -1):
-                        tx_am_bits.append((p >> bit) & 1)
-                tx_am_bits.append(0)
-            else:
-                encoded = self._rs_codec.encode_block(chunk)
-                parity_bytes = encoded[4:8]
-                for p in parity_bytes:
-                    for bit in range(7, -1, -1):
-                        tx_am_bits.append((p >> bit) & 1)
-                tx_am_bits.extend([0, 0, 0])
-
-            tx_fsk_chars.extend(chunk)
-            tx_fsk_chars.extend([pad_char] * self._pad_chars)
-
-        parts: List[np.ndarray] = []
-        phase = 0.0
-        _accum = [0.0]
-        fs = self.sample_rate
-        bt = self.bit_time
-
-        def _gen_tone(freq, duration, ph, amp=1.0):
-            exact = fs * duration + _accum[0]
-            samples = int(round(exact))
-            _accum[0] = exact - samples
-            t = np.arange(samples) / fs
-            wave = amp * np.sin(2 * np.pi * freq * t + ph)
-            new_ph = (ph + 2 * np.pi * freq * samples / fs) % (2 * np.pi)
-            return wave, new_ph
-
-        wave, phase = _gen_tone(self._tx_mark_freq, self.tx_preamble_s, phase)
-        parts.append(wave)
-
-        rs_idx = 0
-        am_depth_eff = self.am_depth_dual if self.fec_mode == "DUAL" else self.am_depth
-        for code in tx_fsk_chars:
-            wave, phase = _gen_tone(self._tx_space_freq, bt, phase)
-            parts.append(wave)
-            for b_idx in range(5):
-                b = (code >> b_idx) & 1
-                am_bit = tx_am_bits[rs_idx] if rs_idx < len(tx_am_bits) else 0
-                amp = 1.0 - (am_depth_eff if am_bit == 1 else 0.0)
-                rs_idx += 1
-                f = self._tx_mark_freq if b == 1 else self._tx_space_freq
-                wave, phase = _gen_tone(f, bt, phase, amp=amp)
-                parts.append(wave)
-            wave, phase = _gen_tone(self._tx_mark_freq, bt * 1.5, phase)
-            parts.append(wave)
-
-        wave, phase = _gen_tone(self._tx_mark_freq, self.tx_postamble_s, phase)
-        parts.append(wave)
-        audio_signal = np.concatenate(parts)
-        if len(audio_signal) >= 100:
-            audio_signal[-100:] *= np.linspace(1, 0, 100)
-
-        audio_signal *= self.tx_volume
-        self._log("TX", f"text={len(text)} chars, fec={self.fec_mode}, "
-                  f"audio={len(audio_signal)} samples ({len(audio_signal)/self.sample_rate:.1f}s), "
-                  f"M:{self._tx_mark_freq:.0f}/S:{self._tx_space_freq:.0f} Hz, vol={self.tx_volume}")
-        return audio_signal.astype(np.float32)
+        """Generate RTTY audio signal from text. NONE: _vp_modulate with no frame = plain RTTY."""
+        return self._vp_modulate(text)
 
     def _tx_payload(self, text: str) -> List[int]:
         """proto.text_to_baudot, with FIGS again before a figure that follows a space in figures
-        (unshift-on-space receivers fall back to letters on a space), as data inside the FEC blocks.
-        Off for VITERBI unless RTTY_TX_FIGS_AFTER_SPACE_VITERBI: more character errors there on the channel bench
-        (bench logs, 25.10.2026)."""
+        (unshift-on-space receivers fall back to letters on a space). The same for both FEC choices."""
         payload = self.proto.text_to_baudot(text)
-        if not self.tx_figs_after_space or (self.fec_mode == "VITERBI" and not self.tx_figs_after_space_viterbi):
+        if not self.tx_figs_after_space:
             return payload
-        # drop the block padding (shift codes after the final LF that text_to_baudot always adds); padded again below
+        # drop the fill (shift codes after the final LF that text_to_baudot always adds); filled again below
         while payload and payload[-1] in (LTRS_SHIFT, FIGS_SHIFT):
             payload.pop()
         out: List[int] = []
@@ -592,23 +497,56 @@ class RTTYModem:
                     out.append(FIGS_SHIFT)
                 after_space = False
             out.append(c)
-        while len(out) % self._data_chars != 0:
+        while len(out) % self._fill != 0:
             out.append(LTRS_SHIFT if mode == 'LTRS' else FIGS_SHIFT)
         return out
 
-    def _encode_dual_am(self, chunk4: List[int]) -> List[int]:
-        data = [int(b) & 0xFF for b in chunk4[:4]]
-        while len(data) < 4:
-            data.append(0)
-        rs_enc = self._rs_codec.encode_block(data)
-        parity_bytes = rs_enc[4:12]
-        rs_bits = []
-        for p in parity_bytes:
-            for bit in range(7, -1, -1):
-                rs_bits.append((p >> bit) & 1)
-        bits64 = interleave_bits64(rs_bits, self._ilv_perm)
-        bits64.append(0)
-        return bits64
+    # ===================================================================
+    #  RX — rtty_rx18.py (RTTY_RX18): plain RTTY (FEC NONE) and the live text under VITERBI
+    # ===================================================================
+
+    def _rx18_process(self, block: np.ndarray) -> str:
+        """One audio block through Rx18Stream. A message opens with the first shown character ("start") and
+        closes when the gate shuts or nothing was shown for _rx18_idle_s ("done" with the whole text)."""
+        if self._rx18 is None:
+            self._rx18 = Rx18Stream(self.sample_rate, self._center_freq, INV_LTRS, INV_FIGS,
+                                    shift=abs(self.mark_freq - self.space_freq), baud=self.baud, gate=self._rx18_gate,
+                                    own=self._rx18_own, mid=self._rx18_mid or None,
+                                    dense=self._rx18_dense or None)
+            self._rx18_t0 = self._n_in - int(np.size(block))
+        rx = self._rx18
+        seen = len(rx.chars)
+        new = rx.feed(block)
+        pos = [self._rx18_t0 + p - self._OWN_LAG_RX18 for p in rx.shown]     # each character's start, input samples
+        del rx.shown[:]
+        keep = [i for i, ch in enumerate(new) if ch != "\r" and (ch != "\n" or self.show_line_breaks)
+                and not (self._own_on and pos[i] < self._own_until)]         # not the text of a frame already shown
+        new, self._rx18_pos = "".join(new[i] for i in keep), [pos[i] for i in keep]
+        for code, q, edge, shown in rx.chars[seen:]:
+            self._log("RX18", f"code=0x{code:02X} eye={q:.2f} at={edge:.0f} offset={rx.offset:+.1f} Hz "
+                              f"{'shown' if shown else 'NOT shown (gate ' + format(self._rx18_gate, '.2f') + ', own ' + format(self._rx18_own, '.2f') + ')'}")
+        del rx.chars[:]
+        if new:
+            if not self._locked:
+                self._locked = True
+                self._rx18_text = ""
+                self._emit_progress("start", f"FEC={self.fec_mode}")
+            self._rx18_idle = 0
+            self._rx18_text += new
+            self._emit_sync(True, min(1.0, rx.quality))     # the gate measure is a power ratio, not 0..1
+            self._emit_progress("text", new)
+            return ""
+        if not self._locked:
+            return ""
+        self._rx18_idle += len(block)
+        if rx.open and self._rx18_idle < self._rx18_idle_s * self.sample_rate:
+            return ""
+        self._log("EOS", f"rx18: {'gate shut' if not rx.open else 'idle'}, gate measure {rx.quality:.2f}, "
+                         f"{len(self._rx18_text)} chars")
+        text, self._rx18_text, self._locked = self._rx18_text, "", False
+        self._emit_progress("done", text)
+        self._emit_sync(False, 0.0)
+        return text
 
     # ===================================================================
     #  RX — process_buffer
@@ -618,14 +556,10 @@ class RTTYModem:
         """Process incoming audio block. Returns decoded text or ''."""
         if self.fec_mode == "VITERBI" and not self._vp_busy:
             return self._vp_process(block)
+        self._n_in += int(np.size(block))
+        if self._rx18_on:
+            return self._rx18_process(block)
         chunk = block.flatten().astype(np.float32)
-
-        if self._samples_to_skip > 0:
-            if len(chunk) <= self._samples_to_skip:
-                self._samples_to_skip -= len(chunk)
-                return ""
-            chunk = chunk[self._samples_to_skip:]
-            self._samples_to_skip = 0
 
         filtered = self._bandpass_chunk(chunk)
 
@@ -651,11 +585,7 @@ class RTTYModem:
                     self._noise_e_space.append(ne_s)
                 self._sq_track(max(ne_m, ne_s) / step)
 
-            ada_ref = None
-            if self.am_adaptive_ref_window > 1 and len(self._ref_amp_history) >= 1:
-                ada_ref = sum(self._ref_amp_history) / len(self._ref_amp_history)
-
-            result = self._try_extract_char(ada_ref)
+            result = self._try_extract_char()
 
             if result is None:
                 self._buffer = self._buffer[step:]
@@ -664,7 +594,6 @@ class RTTYModem:
                 if self._locked:
                     if self._no_char_steps >= self.no_char_timeout_steps:
                         self._log("EOS", f"no_char timeout: steps={self._no_char_steps}")
-                        self._flush_reason = "no_char"
                         result_text = self._flush_decode()
                 else:
                     scratchpad_age_max = int(spb * 3 / step)
@@ -673,9 +602,10 @@ class RTTYModem:
                         self._ul_gap = 0
                 continue
 
-            char_bits, am_bits, am_conf, fsk_conf, stop_valid, ref_amp, end_offset, sq_level = result
+            char_bits, fsk_conf, stop_valid, ref_amp, end_offset, sq_level = result
             self._no_char_steps = 0
             self._buffer = self._buffer[end_offset:]
+            self._ch_pos = self._n_in - len(self._buffer) - 7.5 * spb - self._OWN_LAG_FSK   # this character's start
             # Lock-chain bookkeeping (v138): a character that follows the previous
             # extracted one at exactly one frame (7.5 bits start bit to start bit,
             # so end_offset lands 7.5 bits past the previous cut, no empty steps
@@ -699,11 +629,11 @@ class RTTYModem:
                     if not sq_ok:
                         self._scratchpad = []
                         continue
-                    self._scratchpad.append((char_bits, am_bits, am_conf, avg_fsk_conf, contig))
+                    self._scratchpad.append((char_bits, avg_fsk_conf, contig))
                     if len(self._scratchpad) > self.lock_valid_needed:
                         self._scratchpad.pop(0)
                     has_data = any(c not in (LTRS_SHIFT, FIGS_SHIFT, 0x00)
-                                  for c, _, _, _, _ in self._scratchpad)
+                                  for c, _, _ in self._scratchpad)
                     if len(self._scratchpad) >= self.lock_valid_needed and has_data \
                             and self._lock_chain_ok():
                         self._locked = True
@@ -733,20 +663,16 @@ class RTTYModem:
                         self._emit_sync(True, 1.0)
                         self._emit_progress("start", f"FEC={self.fec_mode}")
 
-                        for c, am, ac, fc, _cg in self._scratchpad:
+                        last = self._ch_pos
+                        for i, (c, _fc, _cg) in enumerate(self._scratchpad):
+                            self._ch_pos = last - (len(self._scratchpad) - 1 - i) * 7.5 * spb
                             self._rx_fsk_chars.append(c)
-                            self._rx_am_bits.extend(am)
-                            self._rx_am_conf.extend(ac)
-                            self._rx_fsk_conf.append(fc)
                             self._char_count_since_lock += 1
                             ch, self._current_mode = self.proto.decode_char(c, self._current_mode)
                             self._add_shown(ch)
                         self._scratchpad = []
                 else:
                     self._rx_fsk_chars.append(char_bits)
-                    self._rx_am_bits.extend(am_bits)
-                    self._rx_am_conf.extend(am_conf)
-                    self._rx_fsk_conf.append(avg_fsk_conf)
                     self._char_count_since_lock += 1
                     if self._char_count_since_lock % 10 == 0:
                         self._log("RX", f"chars={self._char_count_since_lock} "
@@ -754,7 +680,6 @@ class RTTYModem:
                                   f"fsk_string_len={len(self._fsk_output_string)}")
                     ch, self._current_mode = self.proto.decode_char(char_bits, self._current_mode)
                     self._add_shown(ch, sq_ok)
-                    self._fec_ind_update()
                     self._emit_sync(True, avg_fsk_conf)
 
                     if self._dot_every > 0 and self._char_count_since_lock % self._dot_every == 0:
@@ -780,9 +705,6 @@ class RTTYModem:
                             if len(self._ref_amp_history) > self.am_adaptive_ref_window:
                                 self._ref_amp_history.pop(0)
                         self._rx_fsk_chars.append(char_bits)
-                        self._rx_am_bits.extend(am_bits)
-                        self._rx_am_conf.extend(am_conf)
-                        self._rx_fsk_conf.append(avg_fsk_conf)
                         self._char_count_since_lock += 1
                         ch, self._current_mode = self.proto.decode_char(char_bits, self._current_mode)
                         self._add_shown(ch, sq_ok)
@@ -798,18 +720,12 @@ class RTTYModem:
                             self._dots_count += 1
                     elif measured:
                         self._rx_fsk_chars.append(char_bits)
-                        self._rx_am_bits.extend(am_bits)
-                        self._rx_am_conf.extend([c * 0.5 for c in am_conf])
-                        self._rx_fsk_conf.append(avg_fsk_conf * 0.5)
                         self._invalid_run += 1
                     else:
                         self._invalid_run += 1
                     if self._invalid_run >= self.unlock_invalid_needed:
                         self._log("EOS", f"invalid run: count={self._invalid_run}")
-                        self._flush_reason = "invalid_run"
                         result_text = self._flush_decode()
-                    else:
-                        self._fec_ind_update()
                 else:
                     ul_bypass = (measured and avg_fsk_conf >= self.stop_bit_bypass_fsk_thr)
                     if ul_bypass and self._ref_amp_history:
@@ -821,7 +737,7 @@ class RTTYModem:
                         self._scratchpad = []
                     elif ul_bypass:
                         self._ul_gap = 0
-                        self._scratchpad.append((char_bits, am_bits, am_conf, avg_fsk_conf, contig))
+                        self._scratchpad.append((char_bits, avg_fsk_conf, contig))
                         if len(self._scratchpad) > self.lock_valid_needed:
                             self._scratchpad.pop(0)
                     else:
@@ -833,10 +749,17 @@ class RTTYModem:
         return result_text or ""
 
     def _add_shown(self, ch: str, loud: bool = True) -> None:
-        """Add a decoded character to the shown text. CR / LF never reach the FEC
-        path (it reads _rx_fsk_chars); with show_line_breaks LF is a line break and
+        """Add a decoded character to the shown text. With show_line_breaks LF is a line break and
         CR is dropped, as on a plain RTTY terminal, none at the start of the text.
         loud: the character's start bit passed the squelch."""
+        if self._own_on and self._ch_pos < self._own_until:
+            return                                       # the text of a frame already shown
+        n0 = len(self._fsk_output_string)
+        del self._fsk_pos[n0:]
+        self._add_shown0(ch, loud)
+        self._fsk_pos += [self._ch_pos] * (len(self._fsk_output_string) - n0)
+
+    def _add_shown0(self, ch: str, loud: bool = True) -> None:
         if ch in ('\r', '\n'):
             if ch == '\n' and self.show_line_breaks and self._fsk_output_string:
                 self._fsk_output_string += '\n'
@@ -880,15 +803,15 @@ class RTTYModem:
         between characters). Noise and RSID tones give framed-looking
         characters at random spacing and middling confidence: neither."""
         sp = self._scratchpad
-        if all(e[4] for e in sp[1:]):
+        if all(e[2] for e in sp[1:]):
             return True
-        return all(e[3] >= self.lock_min_conf for e in sp)
+        return all(e[1] >= self.lock_min_conf for e in sp)
 
     def _chain_desc(self) -> str:
-        return "".join("c" if e[4] else "-" for e in self._scratchpad)
+        return "".join("c" if e[2] else "-" for e in self._scratchpad)
 
     # --------------------------------------------------------------- char extraction
-    def _try_extract_char(self, adaptive_ref_amp=None):
+    def _try_extract_char(self):
         """Try to extract one RTTY character from the start of buffer."""
         buf = self._buffer
         spb = self._samples_per_bit
@@ -959,21 +882,12 @@ class RTTYModem:
         start_s_c = max(0.0, start_s - _nf_s * _nf_n)
 
         ref_amp = math.sqrt(start_s_c) if start_s_c > 0 else 0.0
-        _ref_amp_am = math.sqrt(max(0.0, start_s - max(_nf_s * _nf_n, start_m)))
 
         if start_s_c <= start_m_c * 4.0:
-            return (0, [0, 0, 0, 0, 0], [0.0]*5, [0.0]*5, False, ref_amp, transition_offset + step,
-                    sq_lvls[0])
+            return (0, [0.0]*5, False, ref_amp, transition_offset + step, sq_lvls[0])
 
         char_bits = 0
-        am_bits = []
-        am_conf = []
         fsk_conf = []
-        _dual = (self.fec_mode == "DUAL")
-        _am_d = self.am_depth_dual if _dual else self.am_depth
-        _am_ref = adaptive_ref_amp if adaptive_ref_amp is not None else _ref_amp_am
-        am_threshold = _am_ref * (1.0 - _am_d / 2.0)
-        am_denom = max(_am_ref * _am_d / 2.0, 1e-9)
         fsk_half = max(int(step / 2), int(spb * 0.35))
 
         for b in range(5):
@@ -990,32 +904,6 @@ class RTTYModem:
             fsk_margin = abs(e_mark - e_space)
             fsk_denom_val = max(e_mark, e_space, 1e-12)
             fsk_conf.append(min(1.0, fsk_margin / fsk_denom_val))
-
-            # Measure the AM depth the same way for every FEC, and in the SAME UNITS as
-            # am_threshold, which comes from _ref_amp_am = sqrt(_get_energy(...)).
-            # _get_energy is |sum(x*sin)|^2 + |sum(x*cos)|^2, so its square root scales
-            # with the window LENGTH (amplitude * n / 2), while a plain mean(abs(signal))
-            # does not. The old non-DUAL branch compared the two: on a unit tone over the
-            # 776-sample window that is 389 against 0.638, a factor of 610, so am_amp
-            # could never reach the threshold and EVERY AM bit was read as 1. RS and
-            # VITERBI therefore ran with no working parity channel at all - RS survived
-            # because it falls back to the raw FSK characters, VITERBI did not, because
-            # it replaces them with what it decoded from the dead channel.
-            am_sig = buf[max(0, idx - am_half):idx + am_half]
-            active_freq = self.mark_freq if e_mark > e_space else self.space_freq
-            inactive_freq = self.space_freq if e_mark > e_space else self.mark_freq
-            am_e_active = _get_energy(am_sig, active_freq, fs)
-            am_e_inactive = _get_energy(am_sig, inactive_freq, fs)
-            am_e_clean = max(0.0, am_e_active - am_e_inactive)
-            am_amp = math.sqrt(am_e_clean)
-
-            if am_amp >= am_threshold:
-                am_bits.append(0)
-                margin = am_amp - am_threshold
-            else:
-                am_bits.append(1)
-                margin = am_threshold - am_amp
-            am_conf.append(min(1.0, margin / am_denom))
 
         sq_level = sum(sq_lvls) / len(sq_lvls)
 
@@ -1102,17 +990,14 @@ class RTTYModem:
         if self.debug:
             try:
                 _fc = ",".join(f"{c:.2f}" for c in fsk_conf)
-                _am = "".join(str(int(x)) for x in am_bits)
                 print(f"[RTTY:CHARDIAG] trans={transition_offset} fsk_only={_dbg_fsk_only:05b} "
-                      f"am={_am} hil={h_bits:05b} final={char_bits:05b} "
+                      f"hil={h_bits:05b} final={char_bits:05b} "
                       f"conf=[{_fc}] stop_valid={stop_valid} sq={sq_level:.3g}")
             except Exception:
                 pass
         # Framing-error re-sync (v58): a char whose stop bit is invalid AND whose bits are
         # low-confidence is almost always a mis-located start-bit transition (a spurious edge),
-        # not a real marginal char. Emitting it inserts a spurious symbol that breaks the FEC
-        # block alignment (one extra symbol -> the whole RS/Viterbi block mis-frames -> total
-        # decode failure, even when the surrounding chars are clean). Returning None makes the
+        # not a real marginal char. Emitting it inserts a spurious symbol. Returning None makes the
         # caller advance one step and re-acquire the true start bit instead. High-confidence
         # stop-invalid chars are still returned, so the caller's stop-bit bypass can accept a
         # genuine char with a marginal stop bit. Standard RTTY framing behaviour; RX-only, the
@@ -1120,7 +1005,7 @@ class RTTYModem:
         if (not stop_valid) and fsk_conf and \
                 (sum(fsk_conf) / len(fsk_conf)) < self.stop_bit_bypass_fsk_thr:
             return None
-        return (char_bits, am_bits, am_conf, fsk_conf, stop_valid, ref_amp, end_offset, sq_level)
+        return (char_bits, fsk_conf, stop_valid, ref_amp, end_offset, sq_level)
 
     def _hilbert_fsk_bits(self, buffer, start_idx, spb, step):
         seg_lo = max(0, start_idx - spb // 2)
@@ -1161,152 +1046,32 @@ class RTTYModem:
         return (char_bits, fsk_conf)
 
     # --------------------------------------------------------------- FEC indicator
-    # Read-only: shows "FEC" in the sync label while the AM parity channel carries
-    # this modem's own FEC. It never changes a character, the text or the decode.
-    # _rs_probe_at_offset cannot be used for this: plain RTTY reads every parity bit
-    # as 0, and RS(12,4) and Viterbi still "decode" such a block (offline:
-    # DUAL 33/33 and VITERBI 44/44 blocks on plain RTTY). A block counts here only
-    # when its parity reproduces the received characters.
+    # Read-only: shows "FEC" in the sync label while a VITERBI frame is being received (set in _vp_step,
+    # cleared in _vp_close). It never changes a character, the text or the decode.
     def _fec_ind_reset(self) -> None:
         self._fec_ind_on = False
-        self._fec_ind_checked = 0
-        self._fec_ind_last_ok = None
-
-    def _fec_block_confirms(self, bi: int) -> bool:
-        cpb = self._chars_per_block
-        dc = self._data_chars
-        payload = self._rx_fsk_chars[bi:bi + dc]
-        am_raw = self._rx_am_bits[bi * 5:bi * 5 + cpb * 5]
-        if not any(payload):
-            return False
-        if self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-            if len(am_raw) < 64:
-                return False
-            am_cs = self._rx_am_conf[bi * 5:bi * 5 + cpb * 5]
-            coded, confs = [], []
-            for b in range(8):
-                val = 0
-                for bit in range(8):
-                    val = (val << 1) | am_raw[b * 8 + bit]
-                coded.append(val)
-                confs.append(sum(am_cs[b * 8:(b + 1) * 8]) / 8.0)
-            dec = self._viterbi_codec.decode(coded, conf=confs)
-            # Whole bytes: the TX encodes 5-bit codes, so the top 3 bits are 0. Masking them let AM bits misread in
-            # a fade (mostly ones) decode as LTRS pads (0x5F 0xFF 0xFF) and confirm a false block (diagnose 17.11.2026)
-            return bool(dec) and len(dec) >= dc and list(dec[:dc]) == list(payload)
-        if self.fec_mode == "DUAL":
-            if len(am_raw) < 64:
-                return False
-            bits = deinterleave_bits64(list(am_raw[:64]), self._ilv_inv)
-            n_par = 8
-        else:
-            if len(am_raw) < 32:
-                return False
-            bits = list(am_raw[:32])
-            n_par = 4
-        par = []
-        for rb in range(n_par):
-            val = 0
-            for bit in range(8):
-                val = (val << 1) | bits[rb * 8 + bit]
-            par.append(val)
-        blk = list(payload[:4]) + [0] * (4 - len(payload[:4])) + par
-        dec = self._rs_codec.decode_block(blk)
-        if not dec or not any(dec):
-            return False
-        # At most nsym // 4 corrected bytes (DUAL 2 of 12, RS 1 of 8): with 2 in RS,
-        # one block of a plain-RTTY air recording passed.
-        enc = self._rs_codec.encode_block(dec)
-        return sum(a != b for a, b in zip(enc, blk)) <= self._rs_codec.nsym // 4
-
-    def _fec_ind_update(self) -> None:
-        """Test every block start not tested yet (all alignments, so no block sync
-        is needed). On after two confirming blocks exactly one block apart; off
-        when two block lengths pass without one; always off at flush/reset."""
-        try:
-            cpb = self._chars_per_block
-            n = len(self._rx_fsk_chars)
-            for bi in range(self._fec_ind_checked, n - cpb + 1):
-                self._fec_ind_checked = bi + 1
-                if not self._fec_block_confirms(bi):
-                    continue
-                if not self._fec_ind_on and self._fec_ind_last_ok == bi - cpb:
-                    self._fec_ind_on = True
-                    self._log("FECIND", f"ON at block start {bi} (chars={n})")
-                self._fec_ind_last_ok = bi
-            if self._fec_ind_on and self._fec_ind_last_ok is not None \
-                    and n - (self._fec_ind_last_ok + cpb) >= 2 * cpb:
-                self._fec_ind_on = False
-                self._log("FECIND", f"OFF: no confirming block since start "
-                          f"{self._fec_ind_last_ok} (chars={n})")
-        except Exception as e:
-            self._fec_ind_on = False
-            self._log("FECIND", f"check failed, indicator off: {e}")
 
     # --------------------------------------------------------------- flush decode
     def _flush_decode(self) -> str:
-        """Close squelch, run FEC decode, return decoded text, reset state."""
-        reason = self._flush_reason
-        self._flush_reason = ""
+        """Close squelch, return the start-stop text, reset state. (The post-decode lockout of v138 followed
+        only a block decode of the FECs removed 28.11.2026 and went out with them.)"""
         fsk_string = self._fsk_output_string
-        self._log("FLUSH", f"chars={len(self._rx_fsk_chars)} am_bits={len(self._rx_am_bits)} "
-                  f"fsk_string={len(fsk_string)} chars, fec={self.fec_mode}")
+        self._log("FLUSH", f"chars={len(self._rx_fsk_chars)} fsk_string={len(fsk_string)} chars, fec={self.fec_mode}")
 
-        keep_fig = self.viterbi_keep_figure and self.fec_mode == "VITERBI"
-        ghost_to_fec = self.rs_ghost_to_fec or self.viterbi_ghost_to_fec
-        before = list(self._rx_fsk_chars) if keep_fig or ghost_to_fec else None
-        self._ghost_padding_correction()
-        # rx indices the ghost fix changed, read by _decode_rs_blocks and _decode_viterbi_blocks
-        self._ghost_made = ({i for i, c in enumerate(before) if c != self._rx_fsk_chars[i]}
-                            if ghost_to_fec else set())
-        # Trusted characters the ghost fix turned into LTRS (the '1' in 'LA1YYY' between LTRS pads)
-        ghost = ({i: c for i, c in enumerate(before) if c != LTRS_SHIFT and self._rx_fsk_chars[i] == LTRS_SHIFT
-                  and self._rx_fsk_conf[i] >= self.fec_fsk_trust_conf} if keep_fig else {})
-
-        decoded_text = ""
-        if len(self._rx_fsk_chars) >= self._chars_per_block:
-            decoded_text = self._fec_decode_blocks()
-            self._log("FEC", f"decoded={len(decoded_text)} chars: {decoded_text[:60]!r}")
-
-        # v138: the post-decode lockout skips a second of audio. That second held
-        # the first word of the next message whenever a junk lock (noise or RSID
-        # tones in the gap before a transmission) was flushed by the preamble's
-        # mark tone through the no_char timeout - measured live ('AI'
-        # then 'MOTTAR' for 'JEG MOTTAR'). The lockout now follows only a message
-        # that ENDED (invalid run in the noise after the postamble) with a block
-        # decode and at least lockout_min_chars characters.
-        had_real = (reason == "invalid_run" and bool(decoded_text)
-                    and len(self._rx_fsk_chars) >= self.lockout_min_chars)
-
-        # The FEC text replaces the FSK text only when its confirmed blocks cover enough of the message and it
-        # is not much shorter than the FSK text: in fading one false block (all-LTRS pad, the AM bits read as
-        # all ones) replaced good text with a few characters of garbage (bench pchk, 21.10.2026)
-        if decoded_text and self.fec_proven_only:
-            fsk_text = (fsk_string[:self._fsk_loud_len] if self.show_line_breaks else fsk_string).strip()
-            cover = self._fec_n_conf * self._chars_per_block / max(1, len(self._rx_fsk_chars))
-            if cover < self.fec_proven_cover or len(decoded_text) < self.fec_proven_len * len(fsk_text):
-                self._log("FEC", f"FEC text not proven (confirmed blocks {self._fec_n_conf}, cover {cover:.2f}, "
-                                 f"{len(decoded_text)} vs {len(fsk_text)} FSK chars): FSK text kept")
-                decoded_text = ""
-
-        # Only after the proven-only test kept the FEC text; the decode is not re-run (no new block split)
-        if decoded_text and ghost:
-            decoded_text = self._keep_figures_before_ltrs(ghost) or decoded_text
-
-        if not decoded_text:
-            # show_line_breaks: drop the characters read after the carrier fell below
-            # the squelch (bench 19.10.2026: a FIGS '.' read as the carrier stopped)
-            decoded_text = fsk_string[:self._fsk_loud_len] if self.show_line_breaks else fsk_string
-            if len(decoded_text) < len(fsk_string):
-                self._log("FEC", f"dropped {len(fsk_string) - len(decoded_text)} chars read below "
-                                 f"the squelch at the end: {fsk_string[len(decoded_text):]!r}")
-            self._log("FEC", f"FEC empty, using FSK fallback: {len(decoded_text)} chars")
+        # show_line_breaks: drop the characters read after the carrier fell below
+        # the squelch (bench 19.10.2026: a FIGS '.' read as the carrier stopped)
+        decoded_text = fsk_string[:self._fsk_loud_len] if self.show_line_breaks else fsk_string
+        if len(decoded_text) < len(fsk_string):
+            self._log("FEC", f"dropped {len(fsk_string) - len(decoded_text)} chars read below "
+                             f"the squelch at the end: {fsk_string[len(decoded_text):]!r}")
 
         if decoded_text:
             self._log("DECODE", f"final text: {len(decoded_text)} chars")
         else:
             self._log("DECODE", "no decoded text")
 
+        if self._own_on and fsk_string[self._fsk_emitted_len:]:
+            self._emit_progress("text", fsk_string[self._fsk_emitted_len:])   # a 'done' may come without its text
         self._emit_progress("done", decoded_text)
         self._emit_sync(False, 0.0)
 
@@ -1315,9 +1080,6 @@ class RTTYModem:
         self._scratchpad = []
         self._ul_gap = 0
         self._rx_fsk_chars = []
-        self._rx_am_bits = []
-        self._rx_am_conf = []
-        self._rx_fsk_conf = []
         self._fsk_output_string = ""
         self._fsk_emitted_len = 0
         self._fsk_loud_len = 0
@@ -1328,8 +1090,6 @@ class RTTYModem:
         self._dots_count = 0
         self._char_count_since_lock = 0
         self._fec_ind_reset()
-        if had_real:
-            self._samples_to_skip = int(self.sample_rate * self.lockout_after_decode_s)
 
         self._wiener_apply_pending()
         self._auto_wiener_buf = []
@@ -1341,409 +1101,23 @@ class RTTYModem:
 
         return decoded_text
 
-    def _keep_figures_before_ltrs(self, ghost) -> str:
-        """A trusted character the ghost fix made LTRS gets its code back in the FEC text, but only when the
-        next FEC code is a real LTRS (not one the ghost fix made). Without that LTRS (lost in a slip) the kept
-        figure left FIGS on and the following letters were shown as figures (bench v2dec, 22.10.2026).
-        Returns the new text, or "" when nothing is kept."""
-        cpb, dc, n = self._chars_per_block, self._data_chars, len(self._rx_fsk_chars)
-        codes, src = list(self._fec_codes), []
-        for s, e in self._fec_parts:         # rx index of every decoded code, as _fec_decode_blocks built them
-            full = s + (e - s) // cpb * cpb
-            src += [b + j for b in range(s, full, cpb) for j in range(dc)]
-            if e < n:
-                src += list(range(full, min(full + dc, e)))
-        if len(src) != len(codes):
-            return ""
-        kept = [k for k in range(len(codes) - 1) if src[k] in ghost and codes[k] == LTRS_SHIFT
-                and codes[k + 1] == LTRS_SHIFT and src[k + 1] not in ghost]
-        for k in kept:
-            codes[k] = ghost[src[k]]
-        if not kept:
-            return ""
-        self._log("FEC", f"kept {len(kept)} trusted characters before LTRS at rx {[src[k] for k in kept]}")
-        return self.proto.baudot_to_string(codes).strip()
-
-    def _ghost_padding_correction(self):
-        """Post-decode ghost correction for padding runs."""
-        LTRS_GHOSTS = {0x1E, 0x1D, 0x17, 0x0F}
-        FIGS_GHOSTS = {0x1A, 0x19, 0x13, 0x0B}
-        W = 3
-        MIN_N = 5
-        for i in range(len(self._rx_fsk_chars)):
-            gc = self._rx_fsk_chars[i]
-            shift = None
-            if gc in LTRS_GHOSTS:
-                shift = LTRS_SHIFT
-            elif gc in FIGS_GHOSTS:
-                shift = FIGS_SHIFT
-            if shift is None:
-                continue
-            ns = 0
-            nt = 0
-            for j in range(max(0, i - W), min(len(self._rx_fsk_chars), i + W + 1)):
-                if j == i:
-                    continue
-                nt += 1
-                if self._rx_fsk_chars[j] == shift:
-                    ns += 1
-            if nt >= MIN_N and ns >= MIN_N:
-                self._rx_fsk_chars[i] = shift
-
-    def _fec_decode_blocks(self) -> str:
-        """Run block synchronization and FEC decode, return decoded text."""
-        rx_chars = self._rx_fsk_chars
-        rx_am = self._rx_am_bits
-        rx_am_c = self._rx_am_conf
-        rx_fsk_c = self._rx_fsk_conf
-        cpb = self._chars_per_block
-        dc = self._data_chars
-
-        # Block synchronization: try all offsets. A block counts only when its parity
-        # reproduces the received characters (_fec_block_confirms, the FEC indicator's
-        # test); the probe score breaks ties. The probe alone passes plain RTTY in DUAL
-        # and VITERBI (every parity bit reads 0 and still "decodes"): a VITERBI receiver
-        # kept 3 of 13 characters of a real plain-RTTY recording, and DUAL replaced exact text with garbage.
-        conf = [bi for bi in range(len(rx_chars) - (cpb - 1)) if self._fec_block_confirms(bi)]
-        self._fec_n_conf = len(conf)     # read by the proven-only test in _flush_decode
-        best_offset = 0
-        best_score = -1
-        best_key = (-1, -1)
-        for off in range(cpb):
-            n_conf = sum(1 for bi in conf if bi % cpb == off)
-            n_ok = self._rs_probe_at_offset(off, rx_chars, rx_am, rx_am_c, rx_fsk_c)
-            if (n_conf, n_ok) > best_key:
-                best_key = (n_conf, n_ok)
-                best_score = n_conf
-                best_offset = off
-        self._log("FEC", f"block sync: offset={best_offset} confirmed={best_key[0]} "
-                  f"probe={best_key[1]}")
-
-        # No block whose parity reproduces its characters means no AM-FEC on this
-        # signal (plain RTTY from another station): return "" so the FSK text is kept.
-        # Short transmissions (under two blocks) used to skip this check and were block
-        # decoded anyway, keeping 4 of every 13 characters - 'CQ' for a whole call.
-        # One confirmed block is enough: plain RTTY confirmed none in 473 flushes
-        # (synthetic -3 dB to clean and a real recording), while asking
-        # for two failed a one-block own-FEC message ('TEST') whenever noise read after
-        # the postamble made the flush two blocks long, and showed that noise as text.
-        _MIN_RS_OK = 1
-        am_unusable = best_score < _MIN_RS_OK
-
-        if am_unusable:
-            return ""
-
-        if len(rx_chars) < cpb:
-            return ""
-
-        # Block re-sync. One lost or extra character moves every later block off the
-        # alignment, and one alignment for the whole message decoded the rest as
-        # garbage (air test 05.10.2026: one character lost, 423 of 549 right). A new
-        # part starts where the confirmed blocks change alignment, and each part is
-        # decoded on its own. A part keeps its last confirmed block when the next
-        # part's first block starts inside that block's pad characters.
-        parts = []
-        start, last = conf[0] % cpb, conf[0]
-        for bi in conf[1:]:
-            if (bi - last) % cpb:
-                cut = bi - max(0, bi - last - cpb) // cpb * cpb
-                parts.append((start, max(cut, last + cpb) if bi >= last + dc else cut))
-                start = cut
-            last = bi
-        parts.append((start, len(rx_chars)))
-        if len(parts) > 1:
-            self._log("FEC", f"block re-sync: {len(parts)} parts (start, end) {parts}")
-
-        all_decoded: List[int] = []
-        for s, e in parts:
-            part = (rx_chars[s:e], rx_am[s * 5:e * 5], rx_am_c[s * 5:e * 5], rx_fsk_c[s:e])
-            if self.fec_mode == "DUAL":
-                all_decoded += self._decode_dual_blocks(*part)
-            elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-                # Candidate K3 (diagnose 18.11.2026): a confirmed block steers only the 2 blocks on each side;
-                # a block further away keeps its received characters (all cpb of them, as the FSK text has them)
-                dec = self._decode_viterbi_blocks(*part, s)
-                near = [c for c in conf if s <= c < e]
-                for k, b in enumerate(range(s, s + (e - s) // cpb * cpb, cpb)):
-                    all_decoded += (dec[k * dc:(k + 1) * dc] if any(abs(b - c) <= 2 * cpb for c in near)
-                                    else rx_chars[b:b + cpb])
-            else:
-                all_decoded += self._decode_rs_blocks(*part, s)
-            # The characters after a part's last whole block (the block with the
-            # slip) are kept as received, as a failed block is, so a shift code
-            # among them still sets LTRS/FIGS for the next part.
-            if e < len(rx_chars):
-                full = s + (e - s) // cpb * cpb
-                all_decoded += rx_chars[full:min(full + dc, e)]
-
-        self._fec_parts, self._fec_codes = parts, all_decoded    # read by _keep_figures_before_ltrs
-        return self.proto.baudot_to_string(all_decoded).strip()
-
-    def _rs_probe_at_offset(self, off, rx_chars, rx_am, rx_am_c, rx_fsk_c) -> int:
-        cpb = self._chars_per_block
-        dc = self._data_chars
-        n_ok = 0
-        for bi in range(off, len(rx_chars) - (cpb - 1), cpb):
-            payload = rx_chars[bi:bi + dc]
-            am_start = bi * 5
-            am_raw = rx_am[am_start:am_start + cpb * 5]
-
-            if self.fec_mode == "DUAL":
-                if len(am_raw) < 64:
-                    continue
-                bits64 = deinterleave_bits64(list(am_raw[:64]), self._ilv_inv)
-                p_bytes = []
-                for rb in range(8):
-                    val = 0
-                    for bit in range(8):
-                        idx = rb * 8 + bit
-                        val = (val << 1) | (bits64[idx] if idx < 64 else 0)
-                    p_bytes.append(val)
-                rs_blk = list(payload[:4])
-                while len(rs_blk) < 4:
-                    rs_blk.append(0)
-                rs_blk = rs_blk + p_bytes
-                r = self._rs_codec.decode_block(rs_blk)
-                if r and len(r) >= 4:
-                    n_ok += 1
-            elif self.fec_mode == "VITERBI" and self._viterbi_codec is not None:
-                if len(am_raw) < 64:
-                    continue
-                coded_bytes = []
-                for b in range(8):
-                    val = 0
-                    for bit in range(8):
-                        val = (val << 1) | (am_raw[b * 8 + bit] if b * 8 + bit < len(am_raw) else 0)
-                    coded_bytes.append(val)
-                am_cs = rx_am_c[am_start:am_start + cpb * 5]
-                am_byte_confs = []
-                for b in range(8):
-                    if len(am_cs) >= (b + 1) * 8:
-                        am_byte_confs.append(sum(am_cs[b * 8:(b + 1) * 8]) / 8.0)
-                    else:
-                        am_byte_confs.append(0.0)
-                dec = self._viterbi_codec.decode(coded_bytes, conf=am_byte_confs)
-                if dec and len(dec) >= dc:
-                    n_ok += 1
-            else:
-                if len(am_raw) < 32:
-                    continue
-                p_bytes = []
-                for b in range(4):
-                    val = 0
-                    for bit in range(8):
-                        val = (val << 1) | (am_raw[b * 8 + bit] if b * 8 + bit < len(am_raw) else 0)
-                    p_bytes.append(val)
-                rs_blk = list(payload[:4])
-                while len(rs_blk) < 4:
-                    rs_blk.append(0)
-                rs_blk = rs_blk + p_bytes
-                r = self._rs_codec.decode_block(rs_blk)
-                if r and len(r) >= 4:
-                    n_ok += 1
-        return n_ok
-
-    def _decode_dual_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c) -> List[int]:
-        cpb = self._chars_per_block
-        dc = self._data_chars
-        all_decoded: List[int] = []
-
-        for i in range(0, len(rx_chars) - (cpb - 1), cpb):
-            payload = rx_chars[i:i + dc]
-            am_raw = rx_am[i * 5: i * 5 + cpb * 5]
-            am_cs = rx_am_c[i * 5: i * 5 + cpb * 5]
-            fsk_cs = rx_fsk_c[i:i + dc]
-
-            if len(am_raw) < 64:
-                all_decoded.extend(payload[:dc])
-                continue
-
-            bits64 = deinterleave_bits64(list(am_raw[:64]), self._ilv_inv)
-            p_bytes = []
-            for rb in range(8):
-                val = 0
-                for bit in range(8):
-                    idx_b = rb * 8 + bit
-                    val = (val << 1) | (bits64[idx_b] if idx_b < 64 else 0)
-                p_bytes.append(val)
-
-            byte_confs = list(fsk_cs) if fsk_cs else [0.5] * 4
-            while len(byte_confs) < 4:
-                byte_confs.append(0.5)
-            for rb in range(8):
-                base_idx = rb * 8
-                bit_indices = list(range(base_idx, min(base_idx + 8, 64)))
-                if bit_indices and am_cs:
-                    ilv_indices = [self._ilv_perm[j] if j < 64 else j for j in bit_indices]
-                    conf_vals = [am_cs[j] for j in ilv_indices if j < len(am_cs)]
-                    byte_confs.append(sum(conf_vals) / max(1, len(conf_vals)))
-                else:
-                    byte_confs.append(0.0)
-
-            weak_pairs = []
-            for idx_bc, c in enumerate(byte_confs):
-                thr = self.rs_fsk_erasure_thr if idx_bc < 4 else self.rs_am_erasure_thr
-                if c < thr:
-                    weak_pairs.append((idx_bc, c))
-            weak_pairs.sort(key=lambda x: x[1])
-            erase_pos = [idx_bc for idx_bc, _ in weak_pairs[:self.rs_max_erasures]]
-
-            rs_block = list(payload[:4])
-            while len(rs_block) < 4:
-                rs_block.append(0)
-            rs_block = rs_block + p_bytes
-
-            rs_result = self._rs_codec.decode_block(rs_block, erase_pos=erase_pos)
-            if rs_result and len(rs_result) >= 4:
-                all_decoded.extend(rs_result[:4])
-            else:
-                all_decoded.extend(payload[:dc])
-
-        return all_decoded
-
-    def _decode_viterbi_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c=None, start=0) -> List[int]:
-        cpb = self._chars_per_block
-        dc = self._data_chars
-        all_decoded: List[int] = []
-
-        for i in range(0, len(rx_chars) - (cpb - 1), cpb):
-            payload = rx_chars[i:i + dc]
-            am_bs = rx_am[i * 5: i * 5 + cpb * 5]
-            am_cs = rx_am_c[i * 5: i * 5 + cpb * 5]
-
-            if len(am_bs) < 64:
-                all_decoded.extend(payload[:dc])
-                continue
-
-            coded_bytes = []
-            am_byte_confs = []
-            for b in range(8):
-                val = 0
-                for bit in range(8):
-                    val = (val << 1) | (am_bs[b * 8 + bit] if b * 8 + bit < len(am_bs) else 0)
-                coded_bytes.append(val)
-                if len(am_cs) >= (b + 1) * 8:
-                    am_byte_confs.append(sum(am_cs[b * 8:(b + 1) * 8]) / 8.0)
-                else:
-                    am_byte_confs.append(0.0)
-
-            decoded = self._viterbi_codec.decode(coded_bytes, conf=am_byte_confs)
-            # Whole bytes, as in _fec_block_confirms: a top bit set is a decode error, so the block counts as failed
-            # and its FSK characters stand (diagnose 17.11.2026)
-            if decoded and len(decoded) >= dc and not any(d >> 5 for d in decoded[:dc]):
-                fsk_cs = list(rx_fsk_c[i:i + dc]) if rx_fsk_c else []
-                vit = [d & 0x1F for d in decoded[:dc]]
-                kept = self._keep_trusted_fsk(vit, payload[:dc], fsk_cs)
-                # As in _decode_rs_blocks: a code the ghost fix made is no FSK reading, the Viterbi output stands
-                # (a last K/Q/V/X or 2/? was lost, bench gh, 27.10.2026)
-                all_decoded.extend(d if self.viterbi_ghost_to_fec and start + i + j in self._ghost_made else k
-                                   for j, (d, k) in enumerate(zip(vit, kept)))
-            else:
-                all_decoded.extend(payload[:dc])
-
-        return all_decoded
-
-    def _keep_trusted_fsk(self, decoded, payload, fsk_confs) -> List[int]:
-        """Do not let the parity channel overrule a character the FSK channel is sure of.
-
-        The two channels are not equals here. FSK decides between two tones 170 Hz
-        apart; the FEC rides on a 25 % amplitude wiggle on the same tones, and it is
-        the AM side that fails first - measured over a noisy transmission, the FSK
-        characters came through intact while 11 AM bits were wrong AND reported
-        confidence 1.000, all in the same direction, so neither the Viterbi metric nor
-        the RS erasure list could see they were bad. That miscorrection turned a
-        perfectly received 'RSID' into 'SID'. Where FSK confidence for a character is
-        at or above RTTY_FEC_FSK_TRUST_CONF, the received character wins; below it,
-        the FEC's correction stands, which is the case the FEC exists for.
-        """
-        out: List[int] = []
-        for j, d in enumerate(decoded):
-            if j < len(payload) and j < len(fsk_confs) \
-                    and d != payload[j] and fsk_confs[j] >= self.fec_fsk_trust_conf:
-                out.append(payload[j])
-            else:
-                out.append(d)
-        return out
-
-    def _decode_rs_blocks(self, rx_chars, rx_am, rx_am_c, rx_fsk_c, start=0) -> List[int]:
-        all_decoded: List[int] = []
-
-        for i in range(0, len(rx_chars) - 6, 7):
-            payload = rx_chars[i:i + 4]
-            am_bs = rx_am[i * 5: i * 5 + 35]
-            am_cs = rx_am_c[i * 5: i * 5 + 35]
-            fsk_cs = rx_fsk_c[i:i + 4]
-
-            if len(am_bs) < 32 or len(fsk_cs) < 4:
-                all_decoded.extend(payload)
-                continue
-
-            p_bytes = []
-            byte_confs = list(fsk_cs)
-            for b in range(4):
-                val = 0
-                for bit in range(8):
-                    val = (val << 1) | (am_bs[b * 8 + bit] if b * 8 + bit < len(am_bs) else 0)
-                p_bytes.append(val)
-                if len(am_cs) >= (b + 1) * 8:
-                    byte_confs.append(sum(am_cs[b * 8:(b + 1) * 8]) / 8.0)
-                else:
-                    byte_confs.append(0.0)
-
-            weak_pairs = []
-            for idx_bc, c in enumerate(byte_confs):
-                thr = self.rs_fsk_erasure_thr if idx_bc < 4 else self.rs_am_erasure_thr
-                if c < thr:
-                    weak_pairs.append((idx_bc, c))
-            weak_pairs.sort(key=lambda x: x[1])
-            erase_pos = [idx_bc for idx_bc, _ in weak_pairs[:self.rs_max_erasures]]
-
-            rs_block = list(payload) + p_bytes
-            decoded = self._rs_codec.decode_block(rs_block, erase_pos=erase_pos)
-            if decoded:
-                kept = self._keep_trusted_fsk(decoded, payload, fsk_cs)
-                # A code the ghost fix made is no FSK reading: the RS output stands there. Else a last K/Q/V/X or
-                # 2/? before the LF and pad codes became the shift code and was lost (bench s2rs, 27.10.2026)
-                all_decoded.extend(d if self.rs_ghost_to_fec and start + i + j in self._ghost_made else k
-                                   for j, (d, k) in enumerate(zip(decoded, kept)))
-            else:
-                # Keep what the FSK channel gave us, the way the VITERBI path does.
-                # RS failing means the PARITY could not confirm the block, not that the
-                # characters are wrong - the AM channel is weakest over the first
-                # characters of a transmission, before the reference amplitude has
-                # settled. Substituting a single LTRS threw away four good characters
-                # and shortened the text: a clean 'RSID TEST DE LA1XXX' came out as
-                # 'TEST DE LA1XXX'.
-                all_decoded.extend(payload)
-
-        return all_decoded
-
     # ===================================================================
-    #  VITERBI, stop bit edition (candidate, attempt 6, 20.11.2026): the FEC rides in the length of the stop bits
+    #  VITERBI: the frame FEC, its bits ride in the sign of both tones (the stop bit edition, STOPP, was removed 28.11.2026)
     # ===================================================================
-    # On the air this is plain RTTY: the text as ordinary characters (start bit, 5 bits, stop bit), mark and space
-    # tone, continuous phase, flat level, and not one character more than the text. The only difference: the
-    # stop bit is not always 1.5 bits but between 1.23 and 1.77 bits. Character k starts tau[k] bits later than
-    # on the plain 7.5-bit grid, |tau| <= 0.134 bit; a "step" is the change of tau from one character to the
-    # next, counted as an angle (one turn = baud / shift = 0.267 bit, the time in which the two tones slip one
-    # turn against each other).
-    #   steps 0 .. _VP_HDR-1: a fixed pseudo-random pattern _vp_const()['pn'] (finds the first character),
-    #                         two bits each: +-RTTY_VITERBI_PHASE or +-(180 - RTTY_VITERBI_PHASE) degrees
-    #   the next 18 steps:    the frame length three times (8 bits + 4 check bits), two bits each
-    #   the rest:             payload, _VP_BITS bits each (8 steps of 45 degrees = 0.033 bit, Gray coded)
-    # Payload = CRC-16 + 6 tail bits + the parity bits of a recursive systematic K=7 code (1, 171/133) whose
+    # On the air the text goes as ordinary RTTY characters (start bit, 5 bits, stop bit 1.5 bits), mark and space
+    # tone, and not one character more than the text. A "step" is the edge from one character to the next: its
+    # bit turns both tones (sign + / -) at that start edge, with a raised-cosine dip (_pp_gain).
+    #   steps 0 .. _VP_HDR-1: a fixed pseudo-random pattern _vp_const()['pn'] (finds the first character)
+    #   the next _VP_LEN:     the frame length three times (8 bits + 4 check bits)
+    #   the rest:             payload, one bit each
+    # Payload = 16 CRC bits (the low 16 bits of CRC-32) + 6 tail bits + the parity bits of a recursive systematic K=7 code (1, 171/133) whose
     # systematic bits are the message characters themselves (the tones); spread over the whole frame.
-    # Receiver: one complex sum per tone and slot against a clock that never stops. The space tone's phase
-    # against the mark tone's phase at a start edge is the time of that edge, so each character gives one
-    # complex value, and the turn from one character's value to the next is the step: _VP_BITS soft bits. Soft
-    # tone values + soft step values go to one Viterbi decode. CRC decides; when it fails but the decoded frame
-    # agrees with at least _VP_Q_MIN of the soft weight, the corrected text is shown all the same.
-    # The unchanged start-stop path runs beside it and gives the live text; once a frame is verified its 'start' /
-    # 'done' events are held: a frame that decodes gives one 'done' with the corrected text, one that does not gives
-    # the held events back unchanged. A signal with no phase pattern (plain RTTY) is never held.
-    # Attempt 7b (21.11.2026): the frame search shows its own 'start' and lights sync only when the pattern AND the
-    # length field agree; a pattern hit alone holds the events silently and gives them back unchanged.
-    # shortcut: frequency offsets beyond +-12 Hz are not followed, widen 'dfs' if air needs it.
+    # Receiver: one complex sum per tone and slot against a clock that never stops; _pp_steps gives one soft sign
+    # value per start edge. Soft tone values + soft sign values go to one Viterbi decode. The CRC decides: a frame
+    # whose CRC fails is never shown.
+    # The live text (rtty_rx18.py, or the start-stop path) runs beside it; a frame that decodes replaces only its
+    # own live text. A signal with no pattern (plain RTTY) is never held.
+    # The frame search shows its own 'start' and lights sync only when the pattern AND the length field agree.
     # shortcut: a frame is found only from its start (no mid-frame entry), add one if air needs it.
     _vp = None
     _vp_busy = False
@@ -1753,25 +1127,22 @@ class RTTYModem:
     # 83 = 1 + _VP_HDR + _VP_LEN + _VP_X: the smallest frame with room for the CRC and tail bits (attempt 7c; 60 made
     # the transmitter raise for frames of 60-82 characters, and the receiver accept such a length)
     _VP_MINN = 83                # a shorter text goes out as plain RTTY with no FEC; a short last frame is filled with LTRS
-    _VP_X = 22                   # CRC-16 + 6 tail bits
+    _VP_X = 22                   # 16 CRC bits + 6 tail bits
     _VP_LEN = 36                 # symbols that carry the length field (after the pattern), one bit each
     _VP_DET = 24                 # characters in the framing detector
     _VP_THR = 0.33               # framing detector (start bits on space, stop bits on mark)
     _VP_PRE = 4                  # the first character is searched from this many characters before the detector's
     _VP_SRCH = 28                # place to this many after it (the detector fires before the whole window is in)
-    _VP_HDR = 24                 # phase steps (two bits each) in the pattern check
+    _VP_HDR = 24                 # steps in the pattern check (each sends one bit: every second bit of _vp_const()['pn'])
     _VP_PN_THR = 0.6             # normalised agreement with the pattern
-    _VP_EARLY = 16             # phase steps in the early pattern check
+    _VP_EARLY = 16             # steps in the early pattern check
     _VP_EARLY_THR = 0.8
     _VP_PASSES = 3             # decode passes
-    _VP_K = 0.6                  # weight of a phase value against a tone value
-    _VP_BITS = 1                 # FEC bits a payload symbol carries: 1 = no change or 3 steps, 2 = 0 / 1 / 2 / 3 steps
-    _VP_STEP = 30.0              # degrees between two sizes (one turn = baud / shift = 0.267 bit; 30 = 0.022 bit)
-    _VP_EDGE = 2.0             # weight of the short edge reading (stop bit + start bit only) where the long one is poor
-    _VP_ON = True            # TX: False = the same characters as plain RTTY with no FEC (bench reference)
-    _VP_Q_MIN = 0.9       # re-encode agreement that shows the corrected text of a frame whose CRC fails (above 1 = never)
-    _VP_SHARE_MIN = 0.18  # and the least share of the soft weight the stop bit readings must carry for that
     _VP_PAR = [bin(i).count("1") & 1 for i in range(128)]
+    _PP_RAMP_MS = 10.0    # the raised-cosine turn of both tones at a start edge (B10 of attempt 8)
+    _PP_K = 1.0           # weight of a sign value against a tone value (attempt 9)
+    _OWN_LAG_FSK = -1820      # samples the start-stop path's character starts come late (measured, attempt 13)
+    _OWN_LAG_RX18 = 1465     # the same for rtty_rx18 (its tone filters' delay)
 
     def _vp_const(self) -> dict:
         c = self.__dict__.get("_vpc")
@@ -1790,8 +1161,8 @@ class RTTYModem:
                 prev=reg >> 1, u=par[reg & 0o133], us=2.0 * par[reg & 0o133] - 1.0, ps=2.0 * par[reg & 0o171] - 1.0,
                 pn=np.array(pn), soff=np.round(np.arange(7) * bps).astype(int), dchars=chars,
                 dspan=int(chars[-1]) + int(round(7.5 * bps)) + w,
-                dfs=2 * np.pi * np.arange(-12.0, 12.01, 0.5) * self._VP_SUB / self.sample_rate,
-                phi=math.radians(self.vp_phase), beta=math.pi - math.radians(self.vp_phase), lay={})
+                dfs=2 * np.pi * np.arange(-26.0, 26.01, 0.5) * self._VP_SUB / self.sample_rate,
+                lay={})
         return c
 
     def _vp_layout(self, n: int) -> dict:
@@ -1802,7 +1173,7 @@ class RTTYModem:
         if lay is None:
             x = self._VP_X
             nbits = 5 * n + x                                            # trellis steps = parity bits made
-            m = self._VP_BITS * (n - 1 - self._VP_HDR - self._VP_LEN)    # payload phase bits
+            m = n - 1 - self._VP_HDR - self._VP_LEN                      # payload steps, one bit each
             nk = min(m - x, nbits)                                     # parity bits sent
             k = max(1, int(round(0.618 * m)))
             while math.gcd(k, m) != 1:
@@ -1832,7 +1203,7 @@ class RTTYModem:
         return [(crc >> (15 - k)) & 1 for k in range(16)]
 
     def _vp_frame(self, chunk: List[int]) -> tuple:
-        """-> (the frame's characters, its phase bits [n, 7])."""
+        """-> (the frame's characters, its step bits [n - 1, 2]: column 0 is sent, one bit per start edge)."""
         chunk = list(chunk) + [LTRS_SHIFT] * (self._VP_MINN - len(chunk))
         n = len(chunk)
         lay, c = self._vp_layout(n), self._vp_const()
@@ -1844,32 +1215,14 @@ class RTTYModem:
         flat = np.ones(lay["M"], dtype=int)
         flat[lay["sx"]] = crc + tail
         flat[lay["sp"]] = np.array(parity)[lay["keep"]]
-        # a length bit has a symbol of its own: the smallest or the largest size (bits (0,1) / (1,1)), read by bit 0
+        # column 1 is never sent; it stays because the pattern on the air is every second bit of pn (column 0)
         return chunk, np.vstack((c["pn"][:2 * self._VP_HDR].reshape(-1, 2),
                                  np.stack((lenbits * 3, [1] * self._VP_LEN), axis=1),
-                                 # _VP_BITS 1: a payload bit too has a symbol of its own, smallest or largest size
-                                 flat.reshape(-1, 2) if self._VP_BITS == 2 else np.stack((flat, np.ones_like(flat)), axis=1)))
-
-    def _vp_angles(self, sym) -> np.ndarray:
-        """Phase bits [n - 1, 2] of a frame -> the delay angle of each of its n characters.
-        A symbol is the SIZE of the change of the angle to the next character: level 0..3 (bits (0,1), (0,0),
-        (1,0), (1,1)) = 0 / 1 / 2 / 3 steps of _VP_STEP degrees. The sign carries nothing: it always leads
-        back towards the plain grid, so no stop bit is more than 3 steps off 1.5 bits (a plain start-stop
-        receiver loses characters in step with that deviation)."""
-        size = np.array([[1, 0], [2, 3]])[sym[:, 0], sym[:, 1]] * math.radians(self._VP_STEP)
-        ang = np.zeros(len(sym) + 1)
-        for k, s in enumerate(size):
-            ang[k + 1] = ang[k] - s if ang[k] > 0 else ang[k] + s
-        return ang
+                                 np.stack((flat, np.ones_like(flat)), axis=1)))
 
     def _vp_modulate(self, text: str) -> np.ndarray:
-        keep = self.tx_figs_after_space_viterbi
-        self.tx_figs_after_space_viterbi = True          # '599 599' on unshift-on-space receivers (fldigi)
-        try:
-            payload = self._tx_payload(text.replace("\r\n", "\n").replace("\n", "\r\n"))
-        finally:
-            self.tx_figs_after_space_viterbi = keep
-        codes, steps, mode, i = [], [], 'LTRS', 0
+        payload = self._tx_payload(text.replace("\r\n", "\n").replace("\n", "\r\n"))
+        codes, turns, mode, i = [], [], 'LTRS', 0
         # a text too long for one frame goes out in frames of equal size (one place kept for the FIGS restated at a
         # frame start): full frames + the rest left a last frame too short to carry its CRC (attempt 7c)
         n = len(payload)
@@ -1880,26 +1233,21 @@ class RTTYModem:
             i += take
             for code in chunk:
                 mode = {LTRS_SHIFT: 'LTRS', FIGS_SHIFT: 'FIGS'}.get(code, mode)
-            if len(payload) < self._VP_MINN or not self._VP_ON:     # too short for a frame: plain RTTY, no FEC
-                step = np.zeros(len(chunk))
+            # a text of 60-82 codes goes out as one frame, filled to _VP_MINN by _vp_frame
+            if len(payload) < 60 or self.fec_mode == "NONE":                 # plain RTTY, no FEC
+                turn_ = np.zeros(len(chunk), dtype=int)
             else:
                 chunk, sym = self._vp_frame(chunk)
-                step = self._vp_angles(sym)
+                # the symbol's bit 0 turns both tones at the next start edge
+                turn_ = np.concatenate(([0], sym[:, 0]))
             codes += chunk
-            steps.append(step)
+            turns.append(turn_)
         if not codes:
             return np.zeros(0, dtype=np.float32)
         fs = self.sample_rate
         bits = np.array([[0] + [(code >> b) & 1 for b in range(5)] + [1] for code in codes])
-        # Plain continuous-phase FSK, nothing but the two tones. The FEC rides in WHEN each character starts:
-        # character k starts tau[k] bits after its place on the plain 7.5-bit grid (0 for the first character of a
-        # frame and for text with no FEC), so the stop bit before it lasts 1.5 + tau[k] - tau[k-1] bits. The phase
-        # between the space tone and the mark tone at a start edge turns once per baud / shift bit of delay, so a
-        # symbol's angle is a delay of angle / turn bits (45 degrees = 0.033 bit at 45.45 baud and 170 Hz).
-        turn = 2 * np.pi * (self._tx_mark_freq - self._tx_space_freq) / self.baud      # rad per bit of delay
-        tau = np.angle(np.exp(1j * np.concatenate(steps))) / turn
+        # Plain continuous-phase FSK, every character on the 7.5-bit grid; the frame FEC only turns the sign below
         dur = np.tile([1.0] * 6 + [1.5], len(codes))
-        dur[6::7] += np.diff(np.append(tau, 0.0))
         edges = np.round(np.concatenate(([0.0], np.cumsum(dur))) * fs / self.baud).astype(int)
         reps = np.diff(edges)
         pre, post = int(round(self.tx_preamble_s * fs)), int(round(self.tx_postamble_s * fs))
@@ -1907,10 +1255,43 @@ class RTTYModem:
                             np.repeat(np.where(bits.ravel() == 1, self._tx_mark_freq, self._tx_space_freq), reps),
                             np.full(post, self._tx_mark_freq)))
         audio = np.sin(2 * np.pi * np.cumsum(f) / fs)
+        if np.any(np.concatenate(turns)):
+            audio *= self._pp_gain(np.cumsum(np.concatenate(turns)) % 2, edges[::7], pre, post)
         audio[-100:] *= np.linspace(1, 0, 100)
         self._log("TX", f"vp text={len(text)} chars, {len(payload)} codes, {len(codes)} on the air, "
-                        f"phase +-{self.vp_phase:g} deg, {len(audio) / fs:.1f}s")
+                        f"{len(audio) / fs:.1f}s")
         return (audio * self.tx_volume).astype(np.float32)
+
+    def _pp_gain(self, c, starts, pre: int, post: int) -> np.ndarray:
+        """The sign (+1 / -1) per sample for the sign state c[k] of every character; starts = the
+        characters' start samples after the preamble (one more than characters). The turn at a start edge is a
+        raised cosine: over _PP_RAMP_MS centred on the edge the level dips to zero."""
+        g = 1.0 - 2.0 * np.concatenate((np.zeros(pre), np.repeat(c, np.diff(starts)), np.full(post, c[-1])))
+        h = int(round(self._PP_RAMP_MS * 1e-3 * self.sample_rate / 2))
+        if h:
+            ramp = np.cos(np.pi * (np.arange(2 * h) + 0.5) / (2 * h))
+            for e in np.flatnonzero(np.diff(g)) + 1:
+                g[e - h:e + h] = g[e - h - 1] * ramp
+        return g
+
+    def _pp_steps(self, zr, sgn, df, amp) -> np.ndarray:
+        """One soft value per start edge, > 0 = both tones were turned there. Value j = the edge between
+        character j and j + 1. zr [n, 8] = the slot sums turned back to their character's
+        start edge and to its frequency offset df [n] (rad per sub-bin). Read over the shortest reach (T5 of
+        attempt 9): the first mark slot after the edge against the stop bit before it (zr[:, 7], which still has
+        the sign of the character before), and the start bit against the last space slot of the character before.
+        The space tone's phase moves only while the mark tone is on: by k per bit, 7.5 - S bits from one start edge
+        to the next (S = the space bits of the character before, start bit included, as decided)."""
+        c = self._vp_const()
+        kb = 2 * np.pi * (self.mark_freq - self.space_freq) / self.baud          # rad per bit
+        spc = sgn[:, :6] < 0
+        n = len(zr)
+        to_s = np.exp(1j * kb * (7.5 - spc.sum(axis=1)[:-1])) * np.exp(1j * df[1:] * 7.5 * c["bps"])
+        first_m = 1 + np.argmax(sgn[1:, 1:7] > 0, axis=1)                        # slot 6 (stop bit) is always mark
+        last_s = 5 - np.argmax(spc[:-1, ::-1], axis=1)                           # slot 0 (start bit) is always space
+        v = (zr[np.arange(1, n), first_m] * np.conj(zr[1:, 7])
+             + zr[1:, 0] * np.conj(zr[np.arange(n - 1), last_s] * to_s))
+        return -v.real / np.maximum(amp[1:], 1e-12) * self._PP_K
 
     def _vp_hold_event(self, event: str, data: str) -> bool:
         """True = a 'start' / 'done' of the start-stop path is held because a verified frame is open."""
@@ -1943,7 +1324,7 @@ class RTTYModem:
         st = self._vp
         if st is None:
             st = self._vp = dict(carry=np.zeros(0), n=0, cm=np.zeros(1 << 16, complex), cs=np.zeros(1 << 16, complex),
-                                 base=0, fill=1, scan=0, open=None, fsk_open=False, held=[])
+                                 base=0, fill=1, scan=0, open=None, fsk_open=False, held=[], t0=self._n_in)
         sub = self._VP_SUB
         x = np.concatenate((st["carry"], block.astype(np.float64)))
         nb = len(x) // sub
@@ -1963,17 +1344,12 @@ class RTTYModem:
             st["fill"] += nb
             st["n"] += nb * sub
         self._vp_busy = True
-        # No AM parity on the air any more: the old block decode is off while the start-stop path runs (an endless
-        # block length). Set here and not in __init__ (attempt 7e): there a direct _fec_decode_blocks call looped
-        # 2**30 times over the block alignments (tests/_test_rtty_fec_resync.py never finished)
-        cpb, self._chars_per_block = self._chars_per_block, 1 << 30
         if st["open"] is not None and st["open"]["N"] is not None:
             self._fec_ind_on = True                      # FEC tag on the sync label while a verified frame is open
         try:
             txt = self._vp_plain(block)
         finally:
             self._vp_busy = False
-            self._chars_per_block = cpb
         if self._vp is not st:                                           # reset from outside while it ran
             return txt
         was_held = st["open"] is not None and st["open"]["ok"]
@@ -2013,15 +1389,11 @@ class RTTYModem:
             pnpm = 2.0 * c["pn"] - 1.0
 
             def pattern(d, cand, cnt):
-                """Best (first character, quarter turn, agreement) for the pattern's first cnt steps."""
-                best = (int(cand[0]), 0, -1.0)
-                for r in range(1):               # shortcut: the steps are differences, there is no quarter turn to find
-                    win = self._vp_bits(d, r)[cand[:, None] + np.arange(cnt)[None, :]].reshape(len(cand), 2 * cnt)
-                    corr = (win @ pnpm[:2 * cnt]) / np.maximum(np.abs(win).sum(axis=1), 1e-12)
-                    k = int(np.argmax(corr))
-                    if corr[k] > best[2]:
-                        best = (int(cand[k]), r, float(corr[k]))
-                return best
+                """Best (first character, agreement) for the pattern's first cnt steps."""
+                win = self._vp_bits(d)[cand[:, None] + np.arange(cnt)[None, :]].reshape(len(cand), 2 * cnt)
+                corr = (win @ pnpm[:2 * cnt]) / np.maximum(np.abs(win).sum(axis=1), 1e-12)
+                k = int(np.argmax(corr))
+                return (int(cand[k]), float(corr[k])) if corr[k] > -1.0 else (int(cand[0]), -1.0)
             if not op["ok"]:
                 # early check, tried again every 4 characters: the sooner the frame is known, the fewer stray
                 # start-stop messages get out before the events are held
@@ -2031,7 +1403,7 @@ class RTTYModem:
                 if total < op["a0"] + int(round((k + cnt + 1) * char)) + 2 * w:
                     return None
                 pos, _main, d = self._vp_soft(st, op["a0"], -pre, pre + k + cnt + 1)
-                g0, _r, corr = pattern(d, np.arange(pre + k + 1), cnt)
+                g0, corr = pattern(d, np.arange(pre + k + 1), cnt)
                 if corr < thr:
                     op["k"] = k + 4
                     if last:
@@ -2045,8 +1417,8 @@ class RTTYModem:
             if total < op["a0"] + int(round((hdr + ln + pre + 1) * char)) + 2 * w:
                 return None
             pos, _main, d = self._vp_soft(st, op["a0"], -pre, 2 * pre + hdr + ln + 1)
-            g0, r, corr = pattern(d, np.arange(pre - 2, pre + 3), hdr)
-            yl = self._vp_bits(d[g0 + hdr:g0 + hdr + ln], r)[:, 0].reshape(3, 12)
+            g0, corr = pattern(d, np.arange(pre - 2, pre + 3), hdr)
+            yl = self._vp_bits(d[g0 + hdr:g0 + hdr + ln])[:, 0].reshape(3, 12)
             b = yl.sum(axis=0) > 0
             agree = int(((yl > 0) == b[None, :]).sum())
             n = sum(int(v) << (7 - k) for k, v in enumerate(b[:8]))
@@ -2068,21 +1440,29 @@ class RTTYModem:
             return None
         return self._vp_close(st, self._vp_decode(st, op))
 
-    def _vp_bits(self, d, r: int = 0, nb: int = 2):
-        """Phase steps [k] (complex) -> their two soft bits [k, 2]. Only the size of a step's angle counts (see
-        _vp_angles): bit 0 = one of the two large levels, bit 1 = one of the two outer levels. r, nb: unused."""
+    def _vp_bits(self, d):
+        """Soft sign values [k] -> soft bits [k, 2]: d is the soft sign value itself, one bit per step (the second
+        column is zero)."""
         d = np.asarray(d)
-        psi = np.minimum(np.abs(np.angle(d)) * 45.0 / self._VP_STEP + np.pi / 8, np.pi) - np.pi / 2
-        return np.stack((np.abs(d) * np.sin(psi), np.abs(d) * np.sin(np.abs(psi) - np.pi / 4)), axis=-1)
+        return np.stack((d.real, np.zeros(d.shape)), axis=-1)
 
     def _vp_soft(self, st: dict, a0: int, lo: int, n: int, bits=None) -> tuple:
         """Characters lo .. lo+n-1 of the grid whose character 0 starts at sub-bin a0. bits [n, 5] (second decode
         pass): the data bits to take as sent, else the tone decisions.
-        -> (start sub-bin per character, soft tone values [n, 5] (> 0: mark), phase steps [n - 1] (complex): step k
-        is the turn from character k to k + 1 plus an unknown number of quarter turns, its size is its weight)."""
+        -> (start sub-bin per character, soft tone values [n, 5] (> 0: mark), soft sign values [n - 1] from
+        _pp_steps: value k belongs to the edge between character k and k + 1)."""
         c = self._vp_const()
         w, bps, stop = c["W"], c["bps"], c["stop"]
-        pos = a0 + np.round(np.arange(lo, lo + n) * 7.5 * bps).astype(int)
+        grid = np.arange(lo, lo + n) * 7.5 * bps
+        if n >= 16:                               # attempt 18: the clock offset that fits these characters best
+            def fit(r):
+                p = a0 + np.round(grid * (1.0 + r)).astype(int)
+                m0, s0 = self._vp_env(st, p, w)
+                m1, s1 = self._vp_env(st, p + stop, c["W15"])
+                return float((s0 - m0).sum() + (m1 - s1).sum())
+            self._vp_rate = max((k * 0.0005 for k in range(-8, 9)), key=lambda r: (fit(r), -abs(r)))
+            grid = grid * (1.0 + self._vp_rate)
+        pos = a0 + np.round(grid).astype(int)
         d = 0
         for b in range(0, n, 24):                # timing follow on the start / stop bits (sound-card clock offset)
             p = pos[b:b + 24]
@@ -2119,7 +1499,7 @@ class RTTYModem:
         sgn = np.concatenate((-np.ones((n, 1)), 2.0 * np.asarray(bits) - 1.0, np.ones((n, 2))), axis=1)
         # a wrong data bit turns every later slot of its character about a quarter turn: weigh by the trust so far
         wgt = np.concatenate((np.ones((n, 2)), np.cumprod(rel, axis=1), np.ones((n, 1))), axis=1)
-        posf = a0 + np.arange(lo, lo + n) * 7.5 * bps                    # the grid without rounding or timing steps
+        posf = a0 + grid                    # the grid without rounding or timing steps
         slp = np.concatenate((sl, sl[:, :1] - c["W15"]), axis=1)
         wdp = np.append(wd, c["W15"])
         j = np.clip(slp - st["base"], 0, st["fill"] - 1 - wdp[None, :])
@@ -2140,40 +1520,25 @@ class RTTYModem:
             return np.convolve(v, np.ones(min(size, len(v))), mode="same")[:len(v)]
         # frequency offset inside the character: the one where its neighbourhood adds up best
         rot = np.exp(-1j * c["dfs"][:, None, None] * (tc - posf[:, None] - 3 * bps)[None])
-        mk, sp = ((z[None] * rot * sel[None]).sum(axis=2) for sel in (sgn > 0, sgn < 0))
+        selm = sgn > 0
+        selm = selm.copy()                       # the stop bit before the character has the sign of the character
+        selm[:, 7] = False                       # before, so it stays out of this character's mark sum
+        mk, sp = ((z[None] * rot * sel[None]).sum(axis=2) for sel in (selm, sgn < 0))
         best = np.array([box(v, 13) for v in np.abs(mk) ** 2 + np.abs(sp) ** 2]).argmax(axis=0)
-        mk, sp = mk[best, np.arange(n)], sp[best, np.arange(n)]
-        coh = (np.abs(mk) + np.abs(sp)) / np.maximum(np.abs(z).sum(axis=1), 1e-12)   # 0..1: how well the slots agree
-        # The space phase against the mark phase at the start edge is k times the moment the edge came. Against
-        # the plain 7.5-bit grid that leaves the character's own delay: its two FEC bits. A frequency offset
-        # turns both tones alike and falls out.
-        d = sp * np.conj(mk) * np.exp(-1j * k * (posf - a0))
-        # The FEC bits are in the CHANGE of the delay from the character before: all that is common or slow (the
-        # grid's own place, a clock offset, the path's phase between the tones) falls out, also right after a fade.
-        v = d[1:] * np.conj(d[:-1])                              # value k = the step from character k to k + 1
-        cp = np.sqrt(coh[1:] * coh[:-1])
-        v = v / np.maximum(np.abs(v) ** 0.75, 1e-12) * cp
-        if self._VP_EDGE:
-            # fast fading: the slots of a character no longer add up. The stop bit before the edge (mark) and the
-            # start bit after it (space) alone still show the edge time; they count where the long sums are poor.
-            ze = (z * rot[best, np.arange(n)])[:, [0, 7]]
-            e = ze[:, 0] * np.conj(ze[:, 1]) * np.exp(-1j * k * (posf - a0))
-            e = e[1:] * np.conj(e[:-1])
-            v = v + self._VP_EDGE * (1 - cp) * e / np.maximum(np.abs(e) ** 0.75, 1e-12)
-        return pos, main, self._VP_K * v
+        return pos, main, self._pp_steps(z * rot[best, np.arange(n)], sgn, c["dfs"][best],
+                                         (m_on[:, 0] + s_on[:, 0]) / 2)
 
     def _vp_decode(self, st: dict, op: dict):
         """Soft values of the whole frame, Viterbi, CRC. -> text, or None when the frame does not decode."""
         c = self._vp_const()
         n, lead = op["N"], 8
         lay = self._vp_layout(n)
-        hdr, hs = self._VP_HDR, self._VP_HDR + self._VP_LEN
-        pnpm = 2.0 * c["pn"][:2 * hdr] - 1.0
+        hs = self._VP_HDR + self._VP_LEN
         bits = None
         for _pass in range(self._VP_PASSES):     # later passes: the phase is read with the decoded bits as the tones
             _pos, main_all, d = self._vp_soft(st, op["a0"], -lead, lead + n + 2, bits)
             main, d = main_all[lead:lead + n], d[lead:lead + n - 1]
-            flat = self._vp_bits(d[hs:])[:, :self._VP_BITS].ravel()
+            flat = self._vp_bits(d[hs:])[:, 0]
             ls = np.concatenate((main.ravel(), flat[lay["sx"]]))
             lp = np.zeros(lay["L"])
             lp[lay["keep"]] = flat[lay["sp"]]
@@ -2199,9 +1564,7 @@ class RTTYModem:
         q = float(((2 * u - 1) * ls).sum() + ((2 * np.array(parity) - 1) * lp).sum()) \
             / max(float(np.abs(ls).sum() + np.abs(lp).sum()), 1e-12)
         share = float(np.abs(lp).sum() / max(np.abs(ls).sum() + np.abs(lp).sum(), 1e-12))
-        # a frame whose CRC fails: its corrected text is shown when the stop bit readings carried real weight
-        # (fast fading leaves them next to none, and the "correction" is then worse than the plain text)
-        ok = crc_ok or (q >= self._VP_Q_MIN and share >= self._VP_SHARE_MIN)
+        ok = crc_ok                              # a frame whose CRC fails is never shown in place of the live text
         self._log("VP", f"frame n={n} crc={'ok' if crc_ok else 'FAIL'} q={q:.2f} "
                         f"phase share {share:.2f} "
                         f"{'accepted' if ok else 'rejected'}")
@@ -2221,13 +1584,33 @@ class RTTYModem:
             if op["own"] and op["start"]:                # our 'start' stands for the first held one
                 held = held[1:] if held else [("done", "")]
             for event, data in held:
-                self._emit_progress(event, data)
+                # a held 'done' comes late, its text must not replace live text shown after it
+                self._emit_progress(event, "" if event == "done" else data)
             return " ".join(d for e, d in held if e == "done" and d)
-        self._emit_progress("done", text)
-        self._reset()                                    # the start-stop path must not give the same message again
-        self._vp = st
-        st["fsk_open"] = False
-        self._samples_to_skip = int(self.sample_rate * self.lockout_after_decode_s)
+        # The frame replaces only its own live text: the characters on screen that started inside its span.
+        # Those shown after its end (tail) are put back behind the frame text; live characters of the span
+        # that come later are not shown (_own_until). The start-stop path runs on: no reset.
+        sub, char = self._VP_SUB, 7.5 * self._vp_const()["bps"] * self._VP_SUB
+        lo = st["t0"] + op["a0"] * sub - char / 2
+        hi = lo + op["N"] * char * (1.0 + self.__dict__.get("_vp_rate", 0.0))
+        live = self._live
+        k = next((i for i, (p, _c) in enumerate(live) if p >= lo), len(live))
+        tail = [(p, ch) for p, ch in live[k:] if p >= hi]
+        self._log("VP", f"own: frame {lo + char / 2:.0f}..{hi + char / 2:.0f}, replaces {len(live) - k - len(tail)} live "
+                        f"characters (first at {live[k][0] if k < len(live) else -1:.0f}, the one before at "
+                        f"{live[k - 1][0] if k else -1:.0f}), tail {len(tail)}, {len(text)} shown")
+        data = (len(live) - k, text, "".join(ch for _p, ch in tail))
+        self._live = live[:k] + [(lo, ch) for ch in text] + tail
+        self._own_until = hi
+        e = self._fsk_emitted_len                    # not yet emitted live characters of the span: dropped
+        keep = [i for i in range(e, len(self._fsk_pos)) if self._fsk_pos[i] >= hi]
+        self._fsk_output_string = self._fsk_output_string[:e] + "".join(self._fsk_output_string[i] for i in keep)
+        self._fsk_pos = self._fsk_pos[:e] + [self._fsk_pos[i] for i in keep]
+        self._fsk_loud_len = min(self._fsk_loud_len, len(self._fsk_output_string))
+        with self._progress_lock:
+            cb = self._progress_callback
+        if cb is not None:
+            cb("frame", data)
         return text
 
 
